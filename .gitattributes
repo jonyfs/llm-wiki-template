@@ -1,12 +1,23 @@
-*.pdf filter=lfs diff=lfs merge=lfs -text
-*.png filter=lfs diff=lfs merge=lfs -text
-*.jpg filter=lfs diff=lfs merge=lfs -text
-*.jpeg filter=lfs diff=lfs merge=lfs -text
-*.gif filter=lfs diff=lfs merge=lfs -text
-*.webp filter=lfs diff=lfs merge=lfs -text
-*.avif filter=lfs diff=lfs merge=lfs -text
-*.heic filter=lfs diff=lfs merge=lfs -text
-*.heif filter=lfs diff=lfs merge=lfs -text
-*.tif filter=lfs diff=lfs merge=lfs -text
-*.tiff filter=lfs diff=lfs merge=lfs -text
-*.bmp filter=lfs diff=lfs merge=lfs -text
+# Source pages store the SHA-256 of the raw bytes (raw_sha256), so Git must never convert line endings in raw/.
+# Without this, core.autocrlf on Git for Windows would change every hash on checkout.
+**/raw/** -text
+
+# Shell scripts must keep LF endings, or bash (including Git Bash on Windows) fails to run them.
+*.sh text eol=lf
+*.command text eol=lf
+scripts/llm-wiki text eol=lf
+.githooks/* text eol=lf
+
+# Images and PDFs are binary: no line-ending conversion, no text diff, no text merge.
+*.pdf binary
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.gif binary
+*.webp binary
+*.avif binary
+*.heic binary
+*.heif binary
+*.tif binary
+*.tiff binary
+*.bmp binary

@@ -9,18 +9,27 @@
 - [Home page](https://jonyfs.github.io/llm-wiki-template/): The pattern from Karpathy's gist explained in five parts: the idea, a live graph, how to use it with the wiki skills, why it pays off, and how to start.
 - [Install guide](https://github.com/jonyfs/llm-wiki-template/blob/main/docs/install.md): Step-by-step setup on macOS, Windows and Linux with the guided installers, for people who do not use a terminal.
 - [Migration notes](https://github.com/jonyfs/llm-wiki-template/blob/main/docs/migration.md): Guidance for derived notebooks.
+- [Obsidian guide](https://github.com/jonyfs/llm-wiki-template/blob/main/docs/obsidian.md): Optional Obsidian setup: settings to choose once, keeping images in `raw/assets`, the Web Clipper, graph view and read-only Dataview queries.
+- [Teams guide](https://github.com/jonyfs/llm-wiki-template/blob/main/docs/teams.md): One notebook shared by several people through branches, pull requests and hand-resolved conflicts in the index and log.
+- [Claude Code hooks recipe](https://github.com/jonyfs/llm-wiki-template/blob/main/docs/claude-code-hooks.md): Optional Stop and SessionStart hooks that run lint at the end of a turn and show the notebook's purpose at session start.
+- [Example notebook](https://github.com/jonyfs/llm-wiki-template/tree/main/examples/populated-wiki): A small complete notebook (two raw files, five wiki pages, index and log) that passes `python3 scripts/lint.py --root examples/populated-wiki`.
+- [Changelog](https://github.com/jonyfs/llm-wiki-template/blob/main/CHANGELOG.md): Changes to the template, including behaviour changes for existing notebooks.
 - [Improvement catalog](https://github.com/jonyfs/llm-wiki-template/blob/main/IMPROVEMENTS.md): 100 internal correctness/performance candidates, many resolved.
 - [Discoverability catalog](https://github.com/jonyfs/llm-wiki-template/blob/main/DISCOVERABILITY.md): SEO and distribution candidates.
 
 ## Scripts
 
-- [lint.py](https://github.com/jonyfs/llm-wiki-template/blob/main/scripts/lint.py): Structure, link integrity, stale claims, and integration gaps.
-- [refresh.py](https://github.com/jonyfs/llm-wiki-template/blob/main/scripts/refresh.py): Detect changed sources and report pages to revisit.
-- [wiki_search.py](https://github.com/jonyfs/llm-wiki-template/blob/main/scripts/wiki_search.py): Bounded-token search over the notebook.
+- [lint.py](https://github.com/jonyfs/llm-wiki-template/blob/main/scripts/lint.py): Structure, link integrity, stale claims, and integration gaps. Fails when a source page's `raw_sha256` does not match its raw file; `--check-raw-immutable` also fails when a git-tracked raw file was modified or deleted. Checks that quoted passages of 12+ characters in raw footnotes occur in the raw text file. `--suggest` and `--open-items` add advisory reports.
+- [refresh.py](https://github.com/jonyfs/llm-wiki-template/blob/main/scripts/refresh.py): Detect changed sources and report pages to revisit. `--check` writes nothing and exits 1 on drift.
+- [wiki_search.py](https://github.com/jonyfs/llm-wiki-template/blob/main/scripts/wiki_search.py): Bounded-token search over page titles, summaries and bodies, with a snippet per hit. Prints `no matches` and exits 1 when nothing is found.
 - [wiki_index.py](https://github.com/jonyfs/llm-wiki-template/blob/main/scripts/wiki_index.py): Build the compact machine-readable index.
+- [install_llm_wiki.py](https://github.com/jonyfs/llm-wiki-template/blob/main/scripts/install_llm_wiki.py): Install a read-only `llm-wiki` skill and an `llm-wiki-ingest` skill into another project's skills folder, both pointing at a shared notebook.
 - [raw_manifest.py](https://github.com/jonyfs/llm-wiki-template/blob/main/scripts/raw_manifest.py): Manifest of `raw/` files with hashes.
 - [extract_outline.py](https://github.com/jonyfs/llm-wiki-template/blob/main/scripts/extract_outline.py): Heading outline and chunk plan for a raw file.
-- [web_tools.py](https://github.com/jonyfs/llm-wiki-template/blob/main/scripts/web_tools.py): HTML-to-markdown conversion and rate-limited fetch helpers.
+- [web_tools.py](https://github.com/jonyfs/llm-wiki-template/blob/main/scripts/web_tools.py): HTML-to-markdown conversion and rate-limited fetch helpers; the caller supplies the fetch function, so it makes no network call itself.
+- [fetch_to_raw.py](https://github.com/jonyfs/llm-wiki-template/blob/main/scripts/fetch_to_raw.py): Save one web page into `raw/` on request and print `canonical_url`, `fetched_at`, `http_status` and `raw_sha256` for its source page. The only Python helper that uses the network, and only for the URL it is given. Refuses private and loopback addresses, overwrites and duplicates.
+- [wiki_mcp.py](https://github.com/jonyfs/llm-wiki-template/blob/main/scripts/wiki_mcp.py): Read-only Model Context Protocol server over stdio with the tools `search`, `read_page`, `list_pages`, `backlinks`, `read_index` and `recent_log`. Writes nothing.
+- [update-llm-wiki.ps1](https://github.com/jonyfs/llm-wiki-template/blob/main/scripts/update-llm-wiki.ps1): Windows wrapper that runs the bash updater through Git Bash.
 
 ## Playbooks (skills)
 
@@ -30,6 +39,7 @@
 - [wiki](https://github.com/jonyfs/llm-wiki-template/tree/main/.agents/skills/wiki): Read-only answers.
 - [wiki-maintenance](https://github.com/jonyfs/llm-wiki-template/tree/main/.agents/skills/wiki-maintenance): Refresh and lint.
 - [wiki-delete](https://github.com/jonyfs/llm-wiki-template/tree/main/.agents/skills/wiki-delete): Remove a subject safely.
+- [wiki-update](https://github.com/jonyfs/llm-wiki-template/tree/main/.agents/skills/wiki-update): Update a notebook with the template's newer skills, scripts, tests and rules.
 - [wiki-router](https://github.com/jonyfs/llm-wiki-template/tree/main/.agents/skills/wiki-router): Map a request to one playbook.
 
 ## Compatibility

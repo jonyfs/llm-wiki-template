@@ -1,12 +1,19 @@
 name: Lighthouse
 
+# Runs after the Pages deploy finishes, so it audits the new site and not the previous deployment.
 on:
-  push:
+  workflow_run:
+    workflows: ["Deploy GitHub Pages"]
+    types: [completed]
     branches: [main]
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 jobs:
   lighthouse:
+    if: github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4

@@ -78,7 +78,7 @@ Baseline: repository `jonyfs/llm-wiki-template` (Python stdlib scripts, markdown
 61. Add a "Compatible with" badge list (Claude Code, Cursor, OpenCode, Copilot, Codex) in the README to capture harness-specific search queries.
 62. Write a short "How to use with X" subsection per major harness (Claude Code, Cursor, Copilot, OpenCode) with exact commands; each becomes a long-tail landing page.
 63. Add a `CLAUDE.md`/`AGENTS.md` example showing a populated mini-wiki so agents reading the repo see a concrete end state.
-64. Add an `examples/populated-wiki/` folder with a tiny but complete notebook (2 sources, 4 pages) so the template is self-demonstrating.
+64. Add an `examples/populated-wiki/` folder with a tiny but complete notebook so the template is self-demonstrating. Done: it has two raw files in `raw/` and five pages in `wiki/` (two sources, one entity, one concept, one synthesis), plus `index.md` and `log.md`, and passes `python3 scripts/lint.py --root examples/populated-wiki`.
 65. Add a "starter kit" release that is a zipped, ready-to-open Obsidian vault with the sample wiki.
 66. Ensure `AGENTS.md` stays under 8 KB (already done) so it is cheap for any agent to load; advertise this as a feature.
 67. Add a `llms.txt` entry for the skills directory so agents know which playbooks exist without loading all of them.

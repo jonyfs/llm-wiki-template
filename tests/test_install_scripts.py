@@ -15,12 +15,15 @@ BASH_FILES = [
     SCRIPTS / "install-macos.command",
     SCRIPTS / "install-linux.sh",
     SCRIPTS / "new-llm-wiki.sh",
+    SCRIPTS / "update-llm-wiki.sh",
+    ROOT / ".githooks" / "pre-commit",
 ]
 POWERSHELL_FILES = [
     SCRIPTS / "bootstrap.ps1",
     SCRIPTS / "llm-wiki.ps1",
     SCRIPTS / "install-windows.ps1",
     SCRIPTS / "new-llm-wiki.ps1",
+    SCRIPTS / "update-llm-wiki.ps1",
 ]
 GIT_ENV = {**os.environ, "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t", "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@t"}
 
@@ -91,6 +94,40 @@ class InstallerSyntaxTest(unittest.TestCase):
         self.assertIn("install-windows.ps1", text)
 
 
+class WindowsUpdateWrapperTest(unittest.TestCase):
+    """scripts/update-llm-wiki.ps1 under pwsh, run from a copy next to a stub update-llm-wiki.sh so nothing is fetched."""
+
+    def setUp(self):
+        self.pwsh = require_tool("pwsh")
+        self.tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        (self.tmp / "scripts").mkdir()
+        shutil.copy(SCRIPTS / "update-llm-wiki.ps1", self.tmp / "scripts" / "update-llm-wiki.ps1")
+        (self.tmp / "scripts" / "update-llm-wiki.sh").write_text(
+            '#!/usr/bin/env bash\nprintf "ran in %s with" "$(pwd)"; printf " [%s]" "$@"; echo; exit 7\n', encoding="utf-8"
+        )
+
+    def run_wrapper(self, bash_path: str, *args: str) -> subprocess.CompletedProcess:
+        return subprocess.run(
+            [self.pwsh, "-NoProfile", "-File", str(self.tmp / "scripts" / "update-llm-wiki.ps1"), *args],
+            capture_output=True, text=True, env={**os.environ, "LLM_WIKI_BASH": bash_path}, cwd=self.tmp / "scripts",
+        )
+
+    def test_missing_bash_explains_how_to_install_git(self):
+        result = self.run_wrapper(str(self.tmp / "no-such-bash"), "--apply")
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertIn("Git for Windows", result.stdout)
+        self.assertNotIn("ran in", result.stdout, "the update script must not run without bash")
+
+    def test_arguments_and_exit_code_pass_through_from_the_notebook_root(self):
+        bash = shutil.which("bash")
+        if not bash:
+            self.skipTest("bash not installed")
+        result = self.run_wrapper(bash, "-h", "--apply", "--branch", "two words")
+        self.assertEqual(result.returncode, 7, result.stdout + result.stderr)
+        self.assertIn(f"ran in {self.tmp.resolve()} with [-h] [--apply] [--branch] [two words]", result.stdout)
+
+
 @unittest.skipUnless(shutil.which("git") and shutil.which("bash"), "needs git and bash")
 class StarterScriptEndToEndTest(unittest.TestCase):
     def setUp(self):
@@ -101,13 +138,28 @@ class StarterScriptEndToEndTest(unittest.TestCase):
 
     def assert_clean_notebook(self, notebook: Path, name: str):
         self.assertTrue((notebook / "AGENTS.md").is_file())
+        agents = (notebook / "AGENTS.md").read_text(encoding="utf-8")
+        self.assertNotIn("GitHub Pages", agents, "the pointer to the template's site sync rule must be stripped")
+        self.assertNotIn("github-pages", agents)
+        self.assertIn("## On-demand references", agents, "stripping must stop at the next section")
+        self.assertEqual((notebook / "CLAUDE.md").read_bytes(), (notebook / "AGENTS.md").read_bytes(), "agent copies must match the stripped AGENTS.md")
         self.assertFalse((notebook / "github-pages").exists(), "the template's site must be removed")
         self.assertFalse((notebook / ".github/workflows/pages.yml").exists())
         self.assertIn(f"# {name}", (notebook / "README.md").read_text(encoding="utf-8"))
         log = (notebook / "wiki/log.md").read_text(encoding="utf-8")
         self.assertIn("bootstrap | Start", log)
         self.assertEqual(len(re.findall(r"^## \[", log, re.M)), 1, "the template's history must be reset to one entry")
-        self.assertIn("template=file://", (notebook / ".agents/template.lock").read_text(encoding="utf-8"))
+        lock = (notebook / ".agents/template.lock").read_text(encoding="utf-8")
+        self.assertIn("template=file://", lock)
+        template_head = subprocess.run(["git", "rev-parse", "HEAD"], cwd=self.template, capture_output=True, text=True, env=GIT_ENV, check=True).stdout.strip()
+        self.assertIn(f"ref={template_head}\n", lock, "the lock records the commit the files were cloned from")
+        self.assertFalse((notebook / "CHANGELOG.md").exists(), "the template's changelog is template-only")
+        for rel in (".github/ISSUE_TEMPLATE/config.yml", "tests/test_site_i18n.py", "scripts/build_llms_full.py", "tests/test_build_llms_full.py"):
+            self.assertFalse((notebook / rel).exists(), f"{rel} is template-only")
+        self.assertTrue((notebook / "SECURITY.md").is_file(), "community files stay, like CONTRIBUTING.md")
+        self.assertTrue((notebook / "examples/populated-wiki").is_dir(), "the notebook's tests read the example notebook")
+        self.assertTrue((notebook / ".github/workflows/wiki-lint.yml").is_file(), "notebooks get the wiki-lint workflow")
+        self.assertTrue((notebook / ".githooks/pre-commit").is_file(), "notebooks get the opt-in pre-commit hook")
         log_out = subprocess.run(["git", "log", "--oneline"], cwd=notebook, capture_output=True, text=True, env=GIT_ENV)
         self.assertEqual(log_out.returncode, 0)
         self.assertEqual(len(log_out.stdout.strip().splitlines()), 1, "a fresh history with one commit")

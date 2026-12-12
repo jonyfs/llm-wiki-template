@@ -9,10 +9,15 @@ never	raw/*
 never	wiki/*
 never	README.md
 never	LICENSE
+never	CHANGELOG.md
 never	github-pages/*
 never	docs/images/*
+never	.github/ISSUE_TEMPLATE/config.yml
 never	tests/test_github_pages.py
+never	tests/test_site_i18n.py
 never	tests/test_readme.py
+never	tests/test_build_llms_full.py
+never	scripts/build_llms_full.py
 never	scripts/new-llm-wiki.sh
 never	scripts/new-llm-wiki.ps1
 never	scripts/install-macos.command
@@ -26,11 +31,18 @@ never	scripts/install-windows.ps1
 never	scripts/install-windows.cmd
 merge	AGENTS.md
 once	.github/workflows/test.yml
+once	.claude/settings.json
+managed	.github/workflows/wiki-lint.yml
+managed	.githooks/*
+# scripts/* and tests/* cover new files such as scripts/update-llm-wiki.ps1 and scripts/wiki_mcp.py. Template-only
+# scripts and tests need a never line above, and the starters (new-llm-wiki.sh, new-llm-wiki.ps1) must remove them.
 managed	.agents/skills/*
 managed	.agents/commands/*
 managed	.agents/template-manifest
 managed	scripts/*
 managed	tests/*
+# tests/test_core_example_wiki.py and tests/test_core_lint_reports.py read the example notebook, so it updates with them.
+managed	examples/*
 managed	docs/migration.md
 mirror	CLAUDE.md	AGENTS.md
 mirror	.cursorrules	AGENTS.md

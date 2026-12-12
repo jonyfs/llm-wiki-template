@@ -76,6 +76,9 @@ try {
   Write-Host ''
   # A separate process, as the other installers do, so its checks cannot change this script's exit handling.
   powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $bin 'llm-wiki.ps1') new
+  # This script usually runs through `irm ... | iex`, where `exit` would close the user's window, so a failure is
+  # reported with throw instead. The installer already printed the reason.
+  if ($LASTEXITCODE -ne 0) { throw 'the first wiki was not created. The messages above say why. The llm-wiki command is installed; run llm-wiki new to try again.' }
 
   Write-Host ''
   Write-Host 'Done. Open a new PowerShell window and type: llm-wiki help'

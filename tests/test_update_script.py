@@ -219,12 +219,19 @@ class ManifestTest(unittest.TestCase):
         return "none"
 
     def test_notebook_owned_files_are_never_updated(self):
-        for path in ("raw/a.md", "wiki/index.md", "wiki/sources/x.md", "README.md", "LICENSE", "github-pages/index.html", "tests/test_readme.py", "tests/test_github_pages.py", "scripts/new-llm-wiki.sh"):
+        for path in ("raw/a.md", "wiki/index.md", "wiki/sources/x.md", "README.md", "LICENSE", "github-pages/index.html", "tests/test_readme.py", "tests/test_github_pages.py", "scripts/new-llm-wiki.sh", "CHANGELOG.md"):
+            self.assertEqual(self.policy(path), "never", path)
+
+    def test_template_only_files_never_reach_notebooks_through_updates(self):
+        # The starters delete these too (tests/test_install_scripts.py checks that).
+        for path in (".github/ISSUE_TEMPLATE/config.yml", "tests/test_site_i18n.py", "scripts/build_llms_full.py", "tests/test_build_llms_full.py"):
             self.assertEqual(self.policy(path), "never", path)
 
     def test_template_owned_files_are_managed(self):
         self.assertEqual(self.policy("AGENTS.md"), "merge")
-        for path in (".agents/template-manifest", ".agents/skills/wiki-update/SKILL.md", ".agents/commands/wiki-update.md", "scripts/lint.py", "scripts/update-llm-wiki.sh", "tests/test_lint.py", "docs/migration.md"):
+        for path in (".agents/template-manifest", ".agents/skills/wiki-update/SKILL.md", ".agents/commands/wiki-update.md", "scripts/lint.py", "scripts/update-llm-wiki.sh", "scripts/update-llm-wiki.ps1",
+                     "scripts/fetch_to_raw.py", "scripts/wiki_mcp.py", "tests/test_fetch_to_raw.py", "tests/test_wiki_mcp.py",
+                     "tests/test_lint.py", "tests/test_core_example_wiki.py", "examples/populated-wiki/wiki/index.md", "docs/migration.md", ".github/workflows/wiki-lint.yml", ".githooks/pre-commit"):
             self.assertEqual(self.policy(path), "managed", path)
         self.assertEqual(self.policy(".github/workflows/test.yml"), "once")
 

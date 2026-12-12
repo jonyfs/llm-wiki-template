@@ -4,7 +4,7 @@ Read on demand for lint, pitfall, or completion work. Canonical location for the
 
 ## Lint
 
-When the user asks for a lint or health check:
+When the user asks for a lint or health check, run `python3 scripts/lint.py`, `python3 scripts/lint.py --suggest`, and `python3 scripts/lint.py --open-items` first, then:
 
 1. Inspect the wiki for contradictions between pages.
 2. Look for stale claims that newer sources may have superseded.
@@ -23,7 +23,8 @@ When the user asks for a lint or health check:
 15. Identify missing or stale learning paths when a topic area has enough pages to deserve a guided route.
 16. Identify pages whose prose is structurally valid but still assumes too much field familiarity or uses avoidably dense language.
 17. Identify mature areas that need comparison syntheses or map syntheses to support faster learning.
-18. Record the lint pass in `wiki/log.md` if it materially affects the wiki or future work.
+18. End the report with the "Next sources and questions" block (3 to 7 items, each tied to the page that raised it).
+19. Record the lint pass in `wiki/log.md` if it materially affects the wiki or future work.
 
 `lint` remains a health check. It should not be repurposed to perform raw-drift refresh or cascading page rewrites.
 
@@ -66,3 +67,5 @@ Before finishing any wiki-changing task, verify that:
 - reusable answers, comparisons, and area maps are represented as `synthesis` pages rather than new page types
 - contradictions, weak evidence, and open questions remain explicit
 - the wiki is more useful and navigable than it was before the pass
+- `python3 scripts/lint.py --changed-only` passes, and `python3 scripts/lint.py --check-raw-immutable` passes unless the user asked for raw changes
+- one commit has been offered, with the log heading text as its message, and nothing was committed without the user's go-ahead

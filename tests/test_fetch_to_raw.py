@@ -1,0 +1,357 @@
+from __future__ import annotations
+
+import contextlib
+import hashlib
+import io
+import shutil
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import unittest
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from unittest import mock
+
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+SCRIPT_PATH = REPO_ROOT / "scripts" / "fetch_to_raw.py"
+sys.path.insert(0, str(REPO_ROOT / "scripts"))
+
+import fetch_to_raw  # noqa: E402
+
+
+ARTICLE = b"""<!doctype html><html><head><title>Spaced Repetition, Explained!</title>
+<script>alert(1)</script></head><body><nav>Menu</nav>
+<article><h1>Spaced Repetition</h1><p>Review material at growing intervals.</p></article>
+<footer>Copyright</footer></body></html>"""
+PDF = b"%PDF-1.4\n%\xe2\xe3\xcf\xd3\nbinary pdf body\n%%EOF\n"
+
+
+class _Handler(BaseHTTPRequestHandler):
+    hits: dict[str, int] = {}
+
+    def log_message(self, format: str, *args: object) -> None:  # noqa: A002 - silence the server
+        pass
+
+    def _send(self, status: int, body: bytes, content_type: str | None, extra: dict[str, str] | None = None) -> None:
+        self.send_response(status)
+        if content_type:
+            self.send_header("Content-Type", content_type)
+        self.send_header("Content-Length", str(len(body)))
+        for key, value in (extra or {}).items():
+            self.send_header(key, value)
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_GET(self) -> None:  # noqa: N802 - http.server naming
+        path = self.path.split("?", 1)[0]
+        _Handler.hits[path] = _Handler.hits.get(path, 0) + 1
+        if path == "/article":
+            self._send(200, ARTICLE, "text/html; charset=utf-8")
+        elif path == "/other-article":
+            self._send(200, ARTICLE.replace(b"growing", b"widening"), "text/html")
+        elif path == "/redirect":
+            self._send(302, b"", None, {"Location": "/article"})
+        elif path == "/redirect-ftp":
+            self._send(302, b"", None, {"Location": "ftp://example.org/file"})
+        elif path == "/redirect-elsewhere":
+            port = self.server.server_address[1]
+            self._send(302, b"", None, {"Location": f"http://127.0.0.2:{port}/article"})
+        elif path == "/missing":
+            self._send(404, b"not here", "text/plain")
+        elif path == "/big":
+            self._send(200, b"x" * 4096, "text/plain")
+        elif path == "/notes.txt":
+            self._send(200, b"plain notes\n", "text/plain; charset=utf-8")
+        elif path == "/paper.pdf":
+            self._send(200, PDF, "application/pdf")
+        elif path == "/blob":
+            self._send(200, b"\x00\x01", "application/octet-stream")
+        elif path == "/trickle":
+            self.send_response(200)
+            self.send_header("Content-Type", "text/plain")
+            self.send_header("Content-Length", "100000")
+            self.end_headers()
+            for _ in range(40):
+                try:
+                    self.wfile.write(b"x")
+                    self.wfile.flush()
+                except OSError:
+                    return
+                time.sleep(0.25)
+        elif path == "/limited":
+            if _Handler.hits[path] == 1:
+                self._send(429, b"slow down", "text/plain", {"Retry-After": "0"})
+            else:
+                self._send(200, b"after retry\n", "text/plain")
+        else:
+            self._send(404, b"", "text/plain")
+
+
+class FetchToRawTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.server = ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
+        cls.thread = threading.Thread(target=cls.server.serve_forever, daemon=True)
+        cls.thread.start()
+        cls.base = f"http://127.0.0.1:{cls.server.server_address[1]}"
+
+    @classmethod
+    def tearDownClass(cls) -> None:
+        cls.server.shutdown()
+        cls.server.server_close()
+        cls.thread.join(timeout=5)
+
+    def setUp(self) -> None:
+        _Handler.hits = {}
+
+    def make_root(self) -> Path:
+        root = Path(tempfile.mkdtemp(prefix="fetch-raw-"))
+        self.addCleanup(lambda: shutil.rmtree(root, ignore_errors=True))
+        (root / "raw").mkdir()
+        (root / "wiki").mkdir()
+        return root
+
+    def run_fetch(self, root: Path, *args: str, allow_private: bool = True) -> subprocess.CompletedProcess[str]:
+        command = [sys.executable, str(SCRIPT_PATH), *args, "--root", str(root), "--timeout", "10"]
+        if allow_private:
+            command.append("--allow-private")
+        return subprocess.run(command, capture_output=True, text=True, check=False, timeout=60)
+
+    @staticmethod
+    def values(stdout: str) -> dict[str, str]:
+        lines = stdout.strip().splitlines()
+        values = {"path": lines[0].split(" ", 1)[1] if lines else ""}
+        for line in lines[1:]:
+            key, _, value = line.partition(": ")
+            values[key] = value
+        return values
+
+    def raw_files(self, root: Path) -> list[str]:
+        return sorted(path.relative_to(root).as_posix() for path in (root / "raw").rglob("*") if path.is_file())
+
+    def test_html_page_is_saved_as_markdown_with_header_and_frontmatter_values(self) -> None:
+        root = self.make_root()
+
+        result = self.run_fetch(root, f"{self.base}/article")
+
+        self.assertEqual(result.returncode, 0, msg=result.stderr)
+        values = self.values(result.stdout)
+        self.assertEqual(values["path"], "raw/spaced-repetition-explained.md")
+        self.assertTrue(result.stdout.startswith("wrote raw/spaced-repetition-explained.md\n"))
+        self.assertEqual(values["canonical_url"], f"{self.base}/article")
+        self.assertRegex(values["fetched_at"], r"^\d{4}-\d{2}-\d{2}$")
+        self.assertEqual(values["http_status"], "200")
+        text = (root / values["path"]).read_text(encoding="utf-8")
+        self.assertTrue(text.startswith("# Spaced Repetition, Explained!\n\n"))
+        self.assertIn(f"Source: {self.base}/article\n", text)
+        self.assertIn(f"Fetched: {values['fetched_at']}\n", text)
+        self.assertIn("Review material at growing intervals.", text)
+        for boilerplate in ("alert(1)", "Menu", "Copyright"):
+            self.assertNotIn(boilerplate, text)
+
+    def test_raw_sha256_equals_hash_of_saved_file(self) -> None:
+        root = self.make_root()
+
+        result = self.run_fetch(root, f"{self.base}/paper.pdf", "--subject", "papers")
+
+        self.assertEqual(result.returncode, 0, msg=result.stderr)
+        values = self.values(result.stdout)
+        self.assertEqual(values["path"], "raw/papers/paper.pdf")
+        saved = (root / values["path"]).read_bytes()
+        self.assertEqual(saved, PDF)
+        self.assertEqual(values["raw_sha256"], hashlib.sha256(saved).hexdigest())
+
+    def test_keep_html_saves_original_bytes_without_header(self) -> None:
+        root = self.make_root()
+
+        result = self.run_fetch(root, f"{self.base}/article", "--keep-html", "--name", "spacing")
+
+        self.assertEqual(result.returncode, 0, msg=result.stderr)
+        self.assertEqual((root / "raw" / "spacing.html").read_bytes(), ARTICLE)
+
+    def test_plain_text_is_saved_as_is_with_txt_extension(self) -> None:
+        root = self.make_root()
+
+        result = self.run_fetch(root, f"{self.base}/notes.txt")
+
+        self.assertEqual(result.returncode, 0, msg=result.stderr)
+        self.assertEqual((root / "raw" / "notes.txt").read_bytes(), b"plain notes\n")
+
+    def test_unsupported_content_type_is_refused(self) -> None:
+        root = self.make_root()
+
+        result = self.run_fetch(root, f"{self.base}/blob")
+
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("application/octet-stream", result.stderr)
+        self.assertEqual(self.raw_files(root), [])
+
+    def test_redirect_is_followed_and_final_url_reported(self) -> None:
+        root = self.make_root()
+
+        result = self.run_fetch(root, f"{self.base}/redirect", "--name", "redirected")
+
+        self.assertEqual(result.returncode, 0, msg=result.stderr)
+        self.assertEqual(self.values(result.stdout)["canonical_url"], f"{self.base}/article")
+        self.assertEqual(self.raw_files(root), ["raw/redirected.md"])
+
+    def test_redirect_to_non_http_scheme_is_refused(self) -> None:
+        root = self.make_root()
+
+        result = self.run_fetch(root, f"{self.base}/redirect-ftp")
+
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("only http and https", result.stderr)
+        self.assertEqual(self.raw_files(root), [])
+
+    def test_each_redirect_hop_is_address_checked(self) -> None:
+        root = self.make_root()
+        allowed = {"127.0.0.1"}
+        stdout, stderr = io.StringIO(), io.StringIO()
+
+        with mock.patch.object(fetch_to_raw, "address_allowed", side_effect=lambda address: address in allowed):
+            with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
+                code = fetch_to_raw.main([f"{self.base}/redirect-elsewhere", "--root", str(root), "--timeout", "10"])
+
+        self.assertEqual(code, 1)
+        self.assertIn("127.0.0.2", stderr.getvalue())
+        self.assertNotIn("/article", _Handler.hits)
+        self.assertEqual(self.raw_files(root), [])
+
+    def test_http_error_saves_nothing_and_prints_status(self) -> None:
+        root = self.make_root()
+
+        result = self.run_fetch(root, f"{self.base}/missing")
+
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(result.stdout.strip(), "http_status: 404")
+        self.assertEqual(self.raw_files(root), [])
+
+    def test_rate_limited_fetch_is_retried(self) -> None:
+        root = self.make_root()
+
+        result = self.run_fetch(root, f"{self.base}/limited")
+
+        self.assertEqual(result.returncode, 0, msg=result.stderr)
+        self.assertEqual((root / "raw" / "limited.txt").read_bytes(), b"after retry\n")
+        self.assertEqual(_Handler.hits["/limited"], 2)
+
+    def test_retry_after_is_capped_at_sixty_seconds(self) -> None:
+        self.assertEqual(fetch_to_raw.parse_retry_after("3600"), 60.0)
+        self.assertEqual(fetch_to_raw.parse_retry_after("2"), 2.0)
+        self.assertEqual(fetch_to_raw.parse_retry_after("Wed, 21 Oct 2099 07:28:00 GMT"), 60.0)
+        self.assertIsNone(fetch_to_raw.parse_retry_after("soon"))
+
+    def test_size_cap_refuses_large_response(self) -> None:
+        root = self.make_root()
+
+        result = self.run_fetch(root, f"{self.base}/big", "--max-bytes", "1024")
+
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("--max-bytes", result.stderr)
+        self.assertEqual(self.raw_files(root), [])
+
+    def test_timeout_bounds_a_trickling_response(self) -> None:
+        root = self.make_root()
+        command = [sys.executable, str(SCRIPT_PATH), f"{self.base}/trickle", "--root", str(root), "--allow-private", "--timeout", "1"]
+        started = time.monotonic()
+
+        result = subprocess.run(command, capture_output=True, text=True, check=False, timeout=60)
+
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("timed out", result.stderr)
+        self.assertLess(time.monotonic() - started, 6)
+        self.assertEqual(self.raw_files(root), [])
+
+    def test_loopback_address_is_refused_without_allow_private(self) -> None:
+        root = self.make_root()
+
+        result = self.run_fetch(root, f"{self.base}/article", allow_private=False)
+
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("non-public address", result.stderr)
+        self.assertNotIn("/article", _Handler.hits)
+        self.assertEqual(self.raw_files(root), [])
+
+    def test_address_classification(self) -> None:
+        for address in ("127.0.0.1", "10.1.2.3", "192.168.0.1", "169.254.169.254", "::1", "fe80::1",
+                        "::ffff:127.0.0.1", "0.0.0.0", "224.0.0.1", "100.64.0.1", "fc00::1"):
+            self.assertFalse(fetch_to_raw.address_allowed(address), address)
+        for address in ("93.184.216.34", "2606:4700:4700::1111"):
+            self.assertTrue(fetch_to_raw.address_allowed(address), address)
+
+    def test_credentials_in_url_are_refused(self) -> None:
+        root = self.make_root()
+        url = self.base.replace("http://", "http://user:secret@") + "/article"
+
+        result = self.run_fetch(root, url)
+
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("credentials", result.stderr)
+        self.assertEqual(_Handler.hits, {})
+
+    def test_non_http_scheme_is_refused(self) -> None:
+        root = self.make_root()
+
+        result = self.run_fetch(root, "file:///etc/passwd")
+
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("only http and https", result.stderr)
+
+    def test_existing_file_is_never_overwritten(self) -> None:
+        root = self.make_root()
+        existing = root / "raw" / "spaced-repetition-explained.md"
+        existing.write_text("keep me\n", encoding="utf-8")
+
+        result = self.run_fetch(root, f"{self.base}/article")
+
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("refusing to overwrite", result.stderr)
+        self.assertEqual(existing.read_text(encoding="utf-8"), "keep me\n")
+
+    def test_duplicate_content_is_refused_naming_existing_file(self) -> None:
+        root = self.make_root()
+        (root / "raw" / "old-copy.pdf").write_bytes(PDF)
+
+        result = self.run_fetch(root, f"{self.base}/paper.pdf")
+
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("duplicate of raw/old-copy.pdf", result.stderr)
+        self.assertEqual(self.raw_files(root), ["raw/old-copy.pdf"])
+
+    def test_dry_run_writes_nothing(self) -> None:
+        root = self.make_root()
+
+        result = self.run_fetch(root, f"{self.base}/article", "--dry-run")
+
+        self.assertEqual(result.returncode, 0, msg=result.stderr)
+        self.assertTrue(result.stdout.startswith("would write raw/spaced-repetition-explained.md\n"))
+        self.assertIn("raw_sha256: ", result.stdout)
+        self.assertEqual(self.raw_files(root), [])
+
+    def test_name_and_subject_must_be_single_kebab_segments(self) -> None:
+        root = self.make_root()
+
+        for args in (("--name", "../escape"), ("--subject", "a/b"), ("--name", "Upper Case")):
+            result = self.run_fetch(root, f"{self.base}/article", *args)
+            self.assertEqual(result.returncode, 1, msg=args)
+        self.assertEqual(self.raw_files(root), [])
+        self.assertEqual(_Handler.hits, {})
+
+    def test_slug_derivation(self) -> None:
+        self.assertEqual(fetch_to_raw.slugify("Ação & Reação: um Guia!"), "acao-reacao-um-guia")
+        self.assertEqual(fetch_to_raw.slugify("x" * 200), "x" * fetch_to_raw.SLUG_MAX_CHARS)
+        self.assertEqual(fetch_to_raw.derive_slug(None, "", "https://example.org/blog/My_Post.html"), "my-post")
+        self.assertEqual(fetch_to_raw.derive_slug(None, "", "https://example.org/"), "example-org")
+        self.assertEqual(fetch_to_raw.derive_slug(None, "Title Here", "https://example.org/x"), "title-here")
+        self.assertEqual(fetch_to_raw.derive_slug("chosen", "Title Here", "https://example.org/x"), "chosen")
+
+    def test_untrusted_title_becomes_one_clean_line(self) -> None:
+        self.assertEqual(fetch_to_raw.html_title("<title>Evil\n# Heading\x00\x1b[31m</title>"), "Evil # Heading [31m")
+
+
+if __name__ == "__main__":
+    unittest.main()

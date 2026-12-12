@@ -84,19 +84,35 @@ chmod +x "$LLM_WIKI_HOME/scripts/llm-wiki"
 # Add the llm-wiki command to the shell's startup file, once. Like SDKMAN, a marked block is written and
 # later runs replace it instead of adding another copy.
 case "${SHELL:-}" in
-  */zsh) RC="$HOME/.zshrc" ;;
-  *) if [ "$PLATFORM" = macos ]; then RC="$HOME/.bash_profile"; else RC="$HOME/.bashrc"; fi ;;
+  */fish)
+    # fish reads every file in conf.d at startup, so the command gets a file of its own, rewritten on each run.
+    # The contains/set form works on every fish version; fish_add_path needs fish 3.2 or newer.
+    FISH_CONF="${XDG_CONFIG_HOME:-$HOME/.config}/fish/conf.d"
+    mkdir -p "$FISH_CONF" || fail "could not create $FISH_CONF."
+    RC="$FISH_CONF/llm-wiki.fish"
+    {
+      echo "$MARK_BEGIN"
+      echo "contains -- \"$LLM_WIKI_HOME/scripts\" \$PATH; or set -gx PATH \"$LLM_WIKI_HOME/scripts\" \$PATH"
+      echo "$MARK_END"
+    } > "$RC" || fail "could not write to $RC."
+    ;;
+  *)
+    case "${SHELL:-}" in
+      */zsh) RC="$HOME/.zshrc" ;;
+      *) if [ "$PLATFORM" = macos ]; then RC="$HOME/.bash_profile"; else RC="$HOME/.bashrc"; fi ;;
+    esac
+    touch "$RC" || fail "could not write to $RC."
+    if grep -qF "$MARK_BEGIN" "$RC"; then
+      # Remove the old block, then write the current one.
+      sed -i.llm-wiki-bak "/$MARK_BEGIN/,/$MARK_END/d" "$RC" && rm -f "$RC.llm-wiki-bak"
+    fi
+    {
+      echo "$MARK_BEGIN"
+      echo "export PATH=\"$LLM_WIKI_HOME/scripts:\$PATH\""
+      echo "$MARK_END"
+    } >> "$RC"
+    ;;
 esac
-touch "$RC" || fail "could not write to $RC."
-if grep -qF "$MARK_BEGIN" "$RC"; then
-  # Remove the old block, then write the current one.
-  sed -i.llm-wiki-bak "/$MARK_BEGIN/,/$MARK_END/d" "$RC" && rm -f "$RC.llm-wiki-bak"
-fi
-{
-  echo "$MARK_BEGIN"
-  echo "export PATH=\"$LLM_WIKI_HOME/scripts:\$PATH\""
-  echo "$MARK_END"
-} >> "$RC"
 echo "Added the llm-wiki command to $RC."
 
 echo

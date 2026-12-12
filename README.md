@@ -93,6 +93,8 @@ A good answer can also be filed back into the wiki as a new page. A comparison y
 
 Example: you ask for a comparison of two note apps and like it, so the assistant saves it as a synthesis page. A month later you ask a follow-up and it starts from that page. In this template that is the `wiki-query` skill, or `wiki` when nothing may be written.
 
+`wiki-query` answers in prose or a markdown table by default. For relations, a process or a timeline it can draw a Mermaid diagram, for slides it writes a Marp deck, and it makes a chart with matplotlib only when matplotlib is already installed. Files that are not wiki pages, such as decks and charts, go into an `output/` folder that it creates the first time it needs one.
+
 <br clear="right">
 
 #### Lint
@@ -116,7 +118,7 @@ It is also good at suggesting what to read or ask next. In this template, lint a
 
 Two plain files help both of you find your way as the wiki grows.
 
-`wiki/index.md` is a catalog of every page: a link, a one-line summary, grouped by category. The assistant updates it on every ingest and reads it first when you ask something. The gist says this works well up to roughly a hundred sources and a few hundred pages, with no search infrastructure.
+`wiki/index.md` is a catalog of every page: a link, a one-line summary, grouped by category. The assistant updates it on every ingest and reads it first when you ask something. The gist says this works well up to roughly a hundred sources and a few hundred pages, with no search infrastructure. The index can also open with a short `## Purpose and focus` block that says what the notebook is for, its key questions and its current focus. Ingest uses it to decide what to emphasize, and query uses it to frame answers.
 
 `wiki/log.md` records what happened and when: ingests, questions, lint passes. It only ever grows. Start every entry with the same prefix and simple tools can read it:
 
@@ -159,6 +161,16 @@ Cells have different shapes by page type, so the type reads without the color: p
 
 The site's graph is the plugin's own view, bundled by `github-pages/brain/build.sh` from a pinned release and committed as `assets/brain.js` and `assets/brain.css`, so the site needs no build step.
 
+### A small example notebook
+
+To see real files instead of a picture, open [`examples/populated-wiki/`](https://github.com/jonyfs/llm-wiki-template/tree/main/examples/populated-wiki). It is a complete notebook about study techniques: two raw files in `raw/`, and in `wiki/` two source pages, an entity page, a concept page, a synthesis, the index and the log. Every page follows the rules in `AGENTS.md`, and the lint script confirms it:
+
+```bash
+python3 scripts/lint.py --root examples/populated-wiki
+```
+
+It prints `lint ok: 5 pages, 0 violations`.
+
 ---
 
 ## 3. Use it
@@ -176,22 +188,26 @@ Start with what you already have. You choose the sources, and the assistant neve
 
 Whatever the format, the assistant needs a tool that can read it. If it can't, it tells you instead of guessing.
 
+If you collect web pages yourself, the [Obsidian Web Clipper](https://obsidian.md/clipper) browser extension saves an article as a markdown file. Save it into `raw/` and ask `wiki-ingest` to process it. The extension is optional. [`docs/obsidian.md`](docs/obsidian.md) explains how to set Obsidian up for a notebook.
+
+To save a page from the terminal instead, run `python3 scripts/fetch_to_raw.py <url>`. It saves that one page into `raw/`, an HTML page as text and a PDF or image as the original file, and prints the values for the source page: `canonical_url`, `fetched_at`, `http_status` and `raw_sha256`. It never overwrites a file, refuses a page that is already in `raw/` and refuses private and loopback addresses unless you pass `--allow-private`. `--name` sets the file name, `--subject` picks a subfolder of `raw/`, `--keep-html` saves an HTML page as the original HTML, and `--dry-run` fetches the page and shows what it would write without saving it. `wiki-ingest` uses it when you ask it to add a link to `raw/`.
+
 ### Every request goes through a skill
 
 When you ask the assistant to ingest, answer or remove something, `AGENTS.md` tells it to load the matching skill first. That is why every answer is built the same way: it starts from the index, uses your pages, cites them and logs any change it makes. Nothing enforces this: the assistant is following instructions. If an answer looks like it skipped the wiki, ask it to use the wiki skill and cite its pages.
 
 | You say | Skill | What happens |
 |---|---|---|
-| Ingest this file or link | `wiki-ingest` | Reads the source, writes or updates the pages it affects, then updates the index and log. A link or pasted text is saved to `raw/` first, and only after you say yes. |
+| Ingest this file or link | `wiki-ingest` | Reads the source, writes or updates the pages it affects, then updates the index and log. A link or pasted text is saved to `raw/` first, and only after you say yes. For a single source it first shows 3 to 5 key takeaways and the pages it plans to write, and asks what to emphasize. It can also take several raw files at once, or every raw file that has no source page yet. |
 | What does the wiki say about X? | `wiki-query` | Starts from the index, reads the relevant pages, opens raw files only to verify, and cites what it used. It can save a useful answer as a synthesis page. |
 | Just tell me, don't change anything | `wiki` | The same lookup, but it cannot write, create or delete a file. |
-| Check the wiki | `wiki-maintenance` | Lint looks for broken links, missing fields and orphan pages. Refresh reports raw files that changed after their page was written. |
+| Check the wiki | `wiki-maintenance` | Lint looks for broken links, missing fields and orphan pages. Refresh reports raw files that changed after their page was written. It also merges two pages or renames one after you approve the plan, and on request a second reader, a fresh session that did not write the page, lists statements its sources do not support. |
 | Remove everything about X | `wiki-delete` | Lists every mention, shows what would change and waits for your confirmation. It never touches raw files. |
 | Write or fix a page | `wiki-writing` | Sets the page type, headings, frontmatter and citation style before any wiki prose is written. |
 | Update this notebook from the template | `wiki-update` | Dry-runs the template's changes, applies them on a branch, merges the files you customized and records the new base. It never touches `raw/` or wiki pages. |
 | Not sure what to ask | `wiki-router` | Picks exactly one of the skills above, or asks you one question. |
 
-Shortcut commands in `.agents/commands/` call the same skills: `/wiki-ingest`, `/wiki-query`, `/wiki` (read-only), `/wiki-lint`, `/wiki-refresh` and `/wiki-update`.
+When a skill changes files, it offers one git commit named after the log entry and commits only if you say yes. Shortcut commands in `.agents/commands/` call the same skills: `/wiki-ingest`, `/wiki-query`, `/wiki` (read-only), `/wiki-lint`, `/wiki-refresh` and `/wiki-update`.
 
 ```mermaid
 flowchart TD
@@ -232,7 +248,7 @@ The situations are made up. The steps are the real ones.
 │   └── syntheses/            # comparisons, maps, durable answers
 ├── scripts/                  # lint, refresh, search, the installers, the new-llm-wiki starter and the update-llm-wiki.sh updater
 ├── tests/                    # checks that keep the template healthy
-├── docs/                     # migration notes and the README images
+├── docs/                     # guides, migration notes and the README images
 └── github-pages/             # the template's own site (the starter script removes it)
 ```
 
@@ -240,10 +256,38 @@ Multi-agent entry points (`CLAUDE.md`, `.cursorrules`, `.github/copilot-instruct
 
 ### Keeping the wiki healthy
 
-- Refresh (`/wiki-refresh`) detects when a source has changed and reports which pages to revisit.
-- Lint (`/wiki-lint`) checks structure, link integrity, stale claims and integration gaps.
-- Search is a script, `scripts/wiki_search.py`, that `wiki-query` runs when the wiki is large. You ask the question and the skill does the lookup.
+- Refresh (`/wiki-refresh`) detects when a source has changed and reports which pages to revisit. `python3 scripts/refresh.py --check` prints the same report, writes nothing, and exits with status 1 when a raw file no longer matches its source page.
+- Lint (`/wiki-lint`) checks structure, link integrity, stale claims and integration gaps. Each source page records the SHA-256 hash of its raw file in `raw_sha256`, and `python3 scripts/lint.py` fails when the file no longer matches. It also fails when a double-quoted passage of 12 characters or more, in a footnote that cites a raw text file, does not appear in that file word for word.
+- Lint options: `--changed-only` runs the full checks only on the pages you changed in git, but still checks links, `sources` entries and hashes on every page. `--check-raw-immutable` also fails when a raw file that git tracks was modified or deleted; new raw files are allowed. `--suggest` lists mentions of another page's title that are not linked and phrases on several pages that have no page yet, and `--open-items` collects every open question and unresolved point into one list. These two only report and never change the exit status.
+- Search is a script, `scripts/wiki_search.py`, that `wiki-query` runs when the wiki is large. You ask the question and the skill does the lookup. It searches page titles, summaries and bodies and shows a short snippet for each match. When nothing matches, it prints `no matches` and exits with status 1. When its stored index is out of date, it rebuilds the index and saves it; `--no-write` keeps the rebuild in memory, and `--strict` checks page contents and not only file times.
+- An optional pre-commit hook in `.githooks/` runs lint on the pages you changed and checks the agent copies before each commit. Turn it on once per clone with `git config core.hooksPath .githooks`.
+- The workflow `.github/workflows/wiki-lint.yml` runs lint and `refresh.py --check` on GitHub when a push or pull request changes `wiki/` or `raw/`. On a pull request it also fails if a file that was already in `raw/` was changed or deleted. Adding new files is fine.
 - Tests keep the template itself healthy, for people who change it: `python3 -m unittest discover -s tests -t .`
+
+### Using one notebook from other projects
+
+One notebook can serve several projects. `scripts/install_llm_wiki.py` writes two skills into the skills folder of another project or assistant, and both point at your notebook: `llm-wiki` answers questions from it and never writes, and `llm-wiki-ingest` adds material to it by following the notebook's own `wiki-ingest` playbook, writing only inside the notebook. Pass the skills folder with `--target` and your notebook with `--wiki-root`. Add `--dry-run` to see what it would write first:
+
+```bash
+python3 scripts/install_llm_wiki.py --target <skills folder> --wiki-root <path to your notebook> --dry-run
+```
+
+Tools that speak the Model Context Protocol (MCP) can read the notebook through `scripts/wiki_mcp.py`. It is a read-only server that runs over standard input and output, and it writes nothing. It offers six tools: `search`, `read_page`, `list_pages`, `backlinks`, `read_index` and `recent_log`. Where your tool's MCP settings ask for a command, the entry looks like this:
+
+```json
+{
+  "command": "python3",
+  "args": ["scripts/wiki_mcp.py", "--root", "<path to the notebook>"]
+}
+```
+
+If the tool does not start the server from the notebook folder, give the full path to `scripts/wiki_mcp.py` as well.
+
+### More guides
+
+- [`docs/obsidian.md`](docs/obsidian.md): open the notebook in Obsidian, the settings to choose once, and optional Dataview tables.
+- [`docs/teams.md`](docs/teams.md): share one notebook between several people with branches and pull requests.
+- [`docs/claude-code-hooks.md`](docs/claude-code-hooks.md): an optional Claude Code recipe that runs lint when the assistant finishes a turn and shows the notebook's purpose when a session starts.
 
 ---
 
@@ -292,12 +336,15 @@ The table compares how each approach handles the same needs. Read the rows as ro
 
 The instructions live in `AGENTS.md` and `.agents/skills/`. Any agent that reads markdown can follow them.
 
-| Agent | Entry point | Status |
+| Agent | Instructions (a copy of `AGENTS.md`) | Skills and shortcut commands |
 |---|---|---|
-| Claude Code | `CLAUDE.md` -> `AGENTS.md` | Supported |
-| Cursor / OpenCode | `.cursorrules` -> `AGENTS.md` | Supported |
-| GitHub Copilot | `.github/copilot-instructions.md` -> `AGENTS.md` | Supported |
-| Codex | `.agents/skills/` | Supported |
+| Claude Code | `CLAUDE.md` | `.claude/skills/`, `.claude/commands/` |
+| Cursor | `.cursorrules` | `.agents/skills/`, `.agents/commands/` |
+| OpenCode | `.cursorrules` | `.opencode/skills/`, `.opencode/commands/` |
+| GitHub Copilot | `.github/copilot-instructions.md` | `.agents/skills/`, `.agents/commands/` |
+| Codex | `.github/copilot-instructions.md` | `.agents/skills/`, `.agents/commands/` |
+
+Each agent gets the same skills and the same shortcut commands (`/wiki-ingest`, `/wiki-query` and the others). If your assistant does not offer slash commands, name the skill in a sentence instead, for example "Use wiki-ingest on ~/Downloads/lecture.pdf."
 
 Python 3.9+ on macOS, Linux and Windows. Standard library only.
 
@@ -308,7 +355,7 @@ Python 3.9+ on macOS, Linux and Windows. Standard library only.
 - **What can I add to it?** Files, links and pasted text, all through `wiki-ingest`: notes, markdown, PDFs, images and data files. It asks before saving a copy in `raw/`. The assistant still needs a tool that can read the format.
 - **Do I have to use the skills?** They are how the template works. `AGENTS.md` tells the assistant to load the matching skill before it ingests, answers or removes anything. Nothing enforces it, so if an answer looks like it skipped the wiki, ask it to use the wiki skill and cite its pages.
 - **Does it cost a lot of tokens?** `AGENTS.md` is about 10 KB and the scripts print one-line summaries by default.
-- **Is my data sent anywhere?** The scripts have no network calls and `raw/` stays on your machine. Whatever your assistant sends to its model depends on which assistant you use.
+- **Is my data sent anywhere?** The Python helper scripts (lint, refresh, search and the others) work offline. There are two exceptions: `fetch_to_raw.py` contacts only the URL you give it when you run it, and `wiki_mcp.py` talks only to the local program that started it. The installers, the starter script and the update script do: they download the template from GitHub, and [SECURITY.md](https://github.com/jonyfs/llm-wiki-template/blob/main/SECURITY.md) lists which scripts use the network and why. What your assistant reads goes to the model it uses, and how that is handled depends on the assistant. See [Privacy](#privacy).
 - **Does it work offline?** The files do. The wiki is local and needs no server. Whether the assistant works offline depends on which assistant you use.
 - **Am I locked to one model?** No. The contract is plain markdown plus Python, so any agent that reads files works.
 
@@ -320,6 +367,10 @@ Python 3.9+ on macOS, Linux and Windows. Standard library only.
 - **Too many pages.** That's normal. Use `wiki/index.md` and the search script to find your way around.
 - **The answer ignored the wiki.** Ask it to answer with `wiki-query` and cite the pages it read. If the pages are not there yet, run `wiki-ingest` on the source first.
 
+### Privacy
+
+Your assistant reads the files in `raw/`, and what it reads goes to the model it uses. If you push the notebook, everything in `raw/` and `wiki/` goes with the repository. Before you add a source, remove passwords, API keys and personal data that you do not want the model or the repository to hold. Keep a notebook with sensitive material in a private repository.
+
 ---
 
 ## 5. Start
@@ -330,7 +381,7 @@ Pick the path that fits. Every one of them gives you the same template.
 
 1. Open the repository and click **Use this template**, then **Create a new repository**. Or from a terminal with the [GitHub CLI](https://cli.github.com): `gh repo create my-notebook --template jonyfs/llm-wiki-template --private --clone`.
 2. Clone your new repository and open the folder with your assistant: Claude Code, Cursor, GitHub Copilot, OpenCode or Codex.
-3. The copy includes the template's own site in `github-pages/` and its workflows. You do not need them for a notebook. Delete `github-pages/`, `.github/workflows/pages.yml` and `.github/workflows/lighthouse.yml`, or use the script below and let it do that.
+3. The copy includes the template's own site in `github-pages/` and its workflows. You do not need the site for a notebook. Delete `github-pages/`, `.github/workflows/pages.yml` and `.github/workflows/lighthouse.yml`, or use the script below and let it do that. Keep `.github/workflows/wiki-lint.yml`, which checks your wiki on GitHub whenever `wiki/` or `raw/` changes.
 4. In your assistant, run `/wiki-ingest <path or link>` on a first source. It asks before saving a copy in `raw/`. Then ask a question with `/wiki-query`.
 
 ### With a local clone
@@ -391,6 +442,8 @@ bash update-llm-wiki.sh                                  # dry run: shows what w
 bash update-llm-wiki.sh --apply --branch update-llm-wiki # apply it on a new branch
 bash update-llm-wiki.sh --finish                         # after you resolved every *.template-new file
 ```
+
+The updater is a bash script. On Windows, `scripts/update-llm-wiki.ps1` runs it through Git Bash, which comes with Git for Windows, and passes every option on: `powershell -ExecutionPolicy Bypass -File scripts\update-llm-wiki.ps1` for the dry run, with `--apply` added to apply it. You can also run it from Git Bash yourself, for example `bash scripts/update-llm-wiki.sh` from the notebook folder.
 
 The template says which files it owns in `.agents/template-manifest`. For each one, the updater compares your file with the version your copy started from and with the template's current version:
 

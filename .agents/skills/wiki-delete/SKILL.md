@@ -54,7 +54,9 @@ Use this skill to remove a subject from a repository derived from this template.
 
    List the deleted pages and the reference removals in a few lines.
 
-8. **Verify.** Run `python3 -m unittest discover -s tests -t .` and `python3 scripts/lint.py --root .`. Fix any violation caused by the deletion. Confirm with `git status` that no path under `raw/` changed.
+8. **Verify.** Run `python3 -m unittest discover -s tests -t .`, `python3 scripts/lint.py`, and `python3 scripts/lint.py --check-raw-immutable`. Fix any violation caused by the deletion.
+
+9. **Offer a commit.** Offer one commit whose message is the log heading text (`delete | <short subject title>`). Do not commit without the user's go-ahead.
 
 ## Done criteria
 

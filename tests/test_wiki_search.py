@@ -1,8 +1,11 @@
 from __future__ import annotations
 
+import contextlib
+import io
 import json
 import os
 import shutil
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -15,6 +18,9 @@ SCRIPT_PATH = REPO_ROOT / "scripts" / "wiki_search.py"
 INDEX_SCRIPT_PATH = REPO_ROOT / "scripts" / "wiki_index.py"
 FIXTURES_ROOT = REPO_ROOT / "tests" / "fixtures"
 BENCHMARK_PATH = FIXTURES_ROOT / "search_benchmark.json"
+sys.path.insert(0, str(REPO_ROOT / "scripts"))
+
+import wiki_search  # noqa: E402
 
 
 class WikiSearchTests(unittest.TestCase):
@@ -47,15 +53,15 @@ class WikiSearchTests(unittest.TestCase):
         result = self.run_search(root, "rotation")
 
         self.assertEqual(result.returncode, 0, msg=result.stderr)
-        self.assertEqual(result.stdout.strip(), "key-rotation [concept] Key rotation summary.")
+        self.assertEqual(result.stdout.splitlines()[0], "key-rotation [concept] Key rotation summary.")
 
     def test_search_type_filter_excludes_other_types(self) -> None:
         root = self.copy_fixture()
 
-        result = self.run_search(root, "alpha", "--type", "entity")
+        result = self.run_search(root, "summary", "--type", "entity")
 
         self.assertEqual(result.returncode, 0, msg=result.stderr)
-        self.assertNotIn("alpha-source", result.stdout)
+        self.assertEqual([line.split()[0] for line in result.stdout.splitlines()], ["wireguard"])
 
     def test_search_limit_caps_number_of_hits(self) -> None:
         root = self.copy_fixture()
@@ -72,8 +78,132 @@ class WikiSearchTests(unittest.TestCase):
 
         result = self.run_search(root, "rotation")
 
-        line = result.stdout.strip()
-        self.assertLessEqual(len(line.split(" [concept] ", 1)[1]), 200)
+        lines = result.stdout.splitlines()
+        self.assertTrue(lines)
+        for line in lines:
+            self.assertLessEqual(len(line.split("] ", 1)[1]), 200, msg=line)
+
+    def test_body_only_fact_is_found_and_shown_as_a_bounded_snippet(self) -> None:
+        root = self.copy_fixture()
+        path = root / "wiki" / "concepts" / "key-rotation.md"
+        filler = "padding " * 80
+        path.write_text(
+            path.read_text(encoding="utf-8").replace(
+                "Key rotation matters.", f"{filler}Rotating every ninety days limits exposure. {filler}"
+            ),
+            encoding="utf-8",
+        )
+
+        result = self.run_search(root, "ninety")
+
+        self.assertEqual(result.returncode, 0, msg=result.stderr)
+        lines = result.stdout.splitlines()
+        self.assertEqual(len(lines), 1)
+        slug, rest = lines[0].split(" [concept] ", 1)
+        self.assertEqual(slug, "key-rotation")
+        self.assertIn("ninety", rest)
+        self.assertNotIn("Key rotation summary.", rest)
+        self.assertLessEqual(len(rest), 200)
+
+    def test_title_and_summary_hits_rank_above_body_mentions(self) -> None:
+        root = self.copy_fixture()
+
+        result = self.run_search(root, "wireguard")
+
+        self.assertEqual(result.returncode, 0, msg=result.stderr)
+        lines = result.stdout.splitlines()
+        self.assertEqual(lines[0], "wireguard [entity] WireGuard summary.")
+        self.assertGreater(len(lines), 1)
+
+    def test_frontmatter_and_fenced_code_are_not_indexed(self) -> None:
+        root = self.copy_fixture()
+        path = root / "wiki" / "concepts" / "key-rotation.md"
+        path.write_text(
+            path.read_text(encoding="utf-8").replace(
+                "Key rotation understanding.", "Key rotation understanding.\n\n```\nfencedonlyword\n```\n"
+            ),
+            encoding="utf-8",
+        )
+
+        for query in ("fencedonlyword", "Researcher"):  # "Researcher" appears only in alpha-source authors
+            result = self.run_search(root, query)
+            self.assertEqual(result.returncode, 1, msg=query)
+            self.assertEqual(result.stdout, "", msg=query)
+
+    def test_query_without_hits_prints_no_matches_and_exits_one(self) -> None:
+        root = self.copy_fixture()
+
+        result = self.run_search(root, "teleportation")
+
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual(result.stdout, "")
+        self.assertEqual(result.stderr.strip(), "no matches")
+
+    def test_accented_and_unaccented_queries_match_each_other(self) -> None:
+        root = self.copy_fixture()
+        path = root / "wiki" / "concepts" / "key-rotation.md"
+        path.write_text(
+            path.read_text(encoding="utf-8").replace(
+                "Key rotation tension.", "A rotação de chaves é útil. La revocacion tambien importa."
+            ),
+            encoding="utf-8",
+        )
+
+        for query in ("rotacao", "rotação", "util", "revocación", "también"):
+            result = self.run_search(root, query)
+            self.assertEqual(result.returncode, 0, msg=f"{query}: {result.stderr}")
+            self.assertEqual(result.stdout.split()[0], "key-rotation", msg=query)
+
+    def test_search_works_when_repo_path_contains_uri_special_characters(self) -> None:
+        parent = Path(tempfile.mkdtemp(prefix="search-uri-"))
+        self.addCleanup(lambda: shutil.rmtree(parent, ignore_errors=True))
+        for name in ("wiki#hash", "wiki%20space", "wiki?query"):
+            root = parent / name
+            shutil.copytree(FIXTURES_ROOT / "lint_valid_research", root)
+            self.build_index(root)
+            before = sorted(path.name for path in parent.iterdir())
+
+            result = self.run_search(root, "rotation")
+
+            self.assertEqual(result.returncode, 0, msg=f"{name}: {result.stderr}")
+            self.assertNotIn("stale", result.stderr, msg=name)
+            self.assertIn("key-rotation", result.stdout, msg=name)
+            self.assertEqual(sorted(path.name for path in parent.iterdir()), before, msg=name)
+            self.assertNotIn("Traceback", result.stderr)
+
+    def test_sqlite_failure_is_one_line_error_not_traceback(self) -> None:
+        root = self.copy_fixture()
+
+        def no_fts5(connection: sqlite3.Connection, data: object) -> None:
+            raise sqlite3.OperationalError("no such module: fts5")
+
+        stderr = io.StringIO()
+        original = wiki_search.materialize
+        wiki_search.materialize = no_fts5
+        try:
+            with contextlib.redirect_stderr(stderr):
+                code = wiki_search.main(["--root", str(root), "rotation"])
+        finally:
+            wiki_search.materialize = original
+
+        self.assertEqual(code, 1)
+        message = stderr.getvalue().strip()
+        self.assertEqual(len(message.splitlines()), 1, msg=message)
+        self.assertIn("FTS5", message)
+
+    def test_index_from_older_version_is_rebuilt_in_memory_not_misread(self) -> None:
+        root = self.copy_fixture()
+        self.build_index(root)
+        index_path = root / "wiki" / ".index.json"
+        payload = json.loads(index_path.read_text(encoding="utf-8"))
+        payload["version"] = 1
+        index_path.write_text(json.dumps(payload), encoding="utf-8")
+
+        result = self.run_search(root, "unmeasured")
+
+        self.assertEqual(result.returncode, 0, msg=result.stderr)
+        self.assertIn("index is stale", result.stderr)
+        self.assertTrue(result.stdout.startswith("alpha-source [source] "))
 
     def test_query_without_searchable_terms_is_rejected(self) -> None:
         root = self.copy_fixture()
@@ -153,6 +283,106 @@ class WikiSearchTests(unittest.TestCase):
         self.assertFalse((root / "wiki" / ".index.json").exists())
         self.assertFalse((root / "wiki" / ".index.sqlite").exists())
 
+    def make_stale(self, root: Path) -> Path:
+        path = root / "wiki" / "concepts" / "key-rotation.md"
+        path.write_text(path.read_text(encoding="utf-8").replace("Key rotation summary.", "Rotation changed."), encoding="utf-8")
+        stat = path.stat()
+        os.utime(path, ns=(stat.st_atime_ns, stat.st_mtime_ns + 10_000_000_000))
+        return path
+
+    def test_stale_index_is_rebuilt_and_saved_so_the_next_query_is_fresh(self) -> None:
+        root = self.copy_fixture()
+        self.build_index(root)
+        self.make_stale(root)
+
+        first = self.run_search(root, "changed")
+        second = self.run_search(root, "changed")
+
+        self.assertEqual(first.returncode, 0, msg=first.stderr)
+        self.assertIn("index is stale; rebuilt and saved", first.stderr)
+        self.assertEqual(second.returncode, 0, msg=second.stderr)
+        self.assertEqual(second.stderr, "")
+        self.assertEqual(first.stdout, second.stdout)
+        self.assertIn("key-rotation [concept] Rotation changed.", second.stdout)
+        leftovers = [path.name for path in (root / "wiki").iterdir() if path.name.endswith(".tmp")]
+        self.assertEqual(leftovers, [])
+
+    def test_no_write_keeps_a_stale_index_in_memory_and_leaves_files_alone(self) -> None:
+        root = self.copy_fixture()
+        self.build_index(root)
+        self.make_stale(root)
+        artifacts = sorted((root / "wiki").glob(".*"))
+        before = {path.name: path.read_bytes() for path in artifacts}
+
+        result = self.run_search(root, "changed", "--no-write")
+
+        self.assertEqual(result.returncode, 0, msg=result.stderr)
+        self.assertIn("key-rotation [concept] Rotation changed.", result.stdout)
+        self.assertIn("warning: search index is stale; run wiki_index.py or pass --rebuild", result.stderr)
+        self.assertEqual({path.name: path.read_bytes() for path in sorted((root / "wiki").glob(".*"))}, before)
+
+    def test_no_write_is_documented_in_help(self) -> None:
+        result = self.run_search(Path("."), "--help")
+
+        self.assertEqual(result.returncode, 0)
+        self.assertIn("--no-write", result.stdout)
+        self.assertIn("--strict", result.stdout)
+
+    @unittest.skipIf(os.name == "nt" or (hasattr(os, "geteuid") and os.geteuid() == 0), "needs POSIX permissions")
+    def test_unwritable_wiki_falls_back_to_in_memory_index_with_warning(self) -> None:
+        root = self.copy_fixture()
+        self.build_index(root)
+        self.make_stale(root)
+        wiki = root / "wiki"
+        mode = wiki.stat().st_mode
+        wiki.chmod(0o555)
+        self.addCleanup(lambda: wiki.chmod(mode))
+
+        result = self.run_search(root, "changed")
+
+        self.assertEqual(result.returncode, 0, msg=result.stderr)
+        self.assertIn("key-rotation [concept] Rotation changed.", result.stdout)
+        self.assertIn("warning: search index is stale; run wiki_index.py or pass --rebuild", result.stderr)
+        self.assertNotIn("Traceback", result.stderr)
+
+    def test_strict_notices_an_edit_that_keeps_mtime_and_size(self) -> None:
+        root = self.copy_fixture()
+        self.build_index(root)
+        path = root / "wiki" / "concepts" / "key-rotation.md"
+        stat = path.stat()
+        text = path.read_text(encoding="utf-8")
+        path.write_text(text.replace("Key rotation summary.", "Key rotatioX summary."), encoding="utf-8")
+        os.utime(path, ns=(stat.st_atime_ns, stat.st_mtime_ns))
+
+        cheap = self.run_search(root, "rotatiox", "--no-write")
+        strict = self.run_search(root, "rotatiox", "--strict", "--no-write")
+
+        self.assertEqual(cheap.returncode, 1)  # the on-disk index still holds the old text
+        self.assertNotIn("stale", cheap.stderr)
+        self.assertEqual(strict.returncode, 0, msg=strict.stderr)
+        self.assertIn("index is stale", strict.stderr)
+        self.assertIn("key-rotation", strict.stdout)
+
+    def test_automatic_rebuild_keeps_from_index_summaries(self) -> None:
+        root = self.copy_fixture()
+        result = subprocess.run(
+            [sys.executable, str(INDEX_SCRIPT_PATH), "--root", str(root), "--from-index"],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(result.returncode, 0, msg=result.stderr)
+        self.make_stale(root)
+
+        result = self.run_search(root, "wireguard")
+
+        self.assertEqual(result.returncode, 0, msg=result.stderr)
+        self.assertIn("rebuilt and saved", result.stderr)
+        payload = json.loads((root / "wiki" / ".index.json").read_text(encoding="utf-8"))
+        self.assertTrue(payload["from_index"])
+        summaries = {page["slug"]: page["summary"] for page in payload["pages"]}
+        self.assertEqual(summaries["wireguard"], "Entity page for WireGuard as a stable protocol object in the corpus.")
+
     def test_rebuild_flag_writes_fresh_index(self) -> None:
         root = self.copy_fixture()
 
@@ -173,14 +403,26 @@ class WikiSearchTests(unittest.TestCase):
         self.assertFalse((root / "wiki" / ".index.json").exists())
         self.assertFalse((root / "wiki" / ".index.sqlite").exists())
 
-    def test_benchmark_fixture_has_ten_questions_with_expected_slugs(self) -> None:
+    def test_benchmark_fixture_has_thirteen_questions_with_expected_slugs(self) -> None:
         payload = json.loads(BENCHMARK_PATH.read_text(encoding="utf-8"))
 
         questions = payload["questions"]
-        self.assertEqual(len(questions), 10)
+        self.assertEqual(len(questions), 13)
         for item in questions:
             self.assertTrue(item["question"].strip())
             self.assertTrue(item["expected"] or item.get("mode") in {"negative", "stderr"})
+        body_only = [item for item in questions if item.get("capability", "").startswith("body-only")]
+        self.assertGreaterEqual(len(body_only), 3)
+
+    def test_fixture_benchmark_scores_every_question_including_body_only(self) -> None:
+        root = self.copy_fixture()
+
+        result = self.run_search(root, "--benchmark", str(BENCHMARK_PATH), "--limit", "5")
+
+        self.assertEqual(result.returncode, 0, msg=result.stderr)
+        self.assertIn("hit@5: 13/13", result.stdout)
+        self.assertIn("mrr@5: 1.0000", result.stdout)
+        self.assertNotIn("miss:", result.stdout)
 
     def test_benchmark_rejects_malformed_questions_with_exit_two(self) -> None:
         root = self.copy_fixture()
@@ -201,7 +443,7 @@ class WikiSearchTests(unittest.TestCase):
                 {
                     "questions": [
                         {"question": "rotation", "expected": ["key-rotation"]},
-                        {"question": "overview", "expected": ["alpha-source"]},
+                        {"question": "teleportation", "expected": ["alpha-source"]},
                     ]
                 }
             ),

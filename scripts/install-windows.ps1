@@ -17,6 +17,9 @@ function Refresh-Path {
   $env:Path = "$machine;$user"
 }
 
+# 0 on success, 1 on any failure. The window still pauses either way, so a double-click user can read the
+# messages, and callers such as llm-wiki.ps1 still get the real result.
+$exitCode = 0
 try {
   Write-Host 'LLM Wiki installer for Windows'
   Write-Host ''
@@ -59,9 +62,11 @@ try {
   Invoke-Item -LiteralPath $target
 }
 catch {
+  $exitCode = 1
   Write-Host ''
   Write-Host "Stopped: $($_.Exception.Message)" -ForegroundColor Red
 }
 finally {
   Pause-Close
 }
+exit $exitCode

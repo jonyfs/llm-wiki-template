@@ -1,12 +1,15 @@
 from __future__ import annotations
 
+import hashlib
 import json
+import random
 import shutil
 import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -63,6 +66,78 @@ class RawManifestTests(unittest.TestCase):
         second = raw_manifest.normalized_digest(b"  alpha title body  ")
 
         self.assertEqual(first, second)
+
+    STREAM_CASES = (
+        b"",
+        b"   \n\t ",
+        b"#",
+        b"# ",
+        b"# Title",
+        b"\xef\xbb\xbf# BOM heading\nbody\n",
+        b"intro line\r\n# CRLF Heading\r\nnext\r\n",
+        b"text\r# CR heading\rmore",
+        "caf\u00e9 \u00e9t\u00e9 \U0001f600 # not heading\n# H\u00e9ading \u00df\n".encode("utf-8"),
+        "line\u2028# after LS\u2029para\x85# after NEL\n".encode("utf-8"),
+        "Stra\u00dfe STRASSE \u03a3\u03c3\u03c2 \u00a0nbsp\u3000ideographic".encode("utf-8"),
+        b"# Heading first\nthen a bad byte \xff here\n",
+        b"no heading, bad tail \xe2\x82",
+        b"#not a heading\n #  indented\n## level two\n# Real one  \n",
+        b"x" * 50 + b"\n# After a long line\n",
+        b"\x89PNG\r\n\x1a\n\x00binary",
+    )
+
+    def assert_stream_matches(self, data: bytes, chunk_sizes=(1, 2, 3, 7, 64, raw_manifest.CHUNK_SIZE)) -> None:
+        temp_dir = Path(tempfile.mkdtemp(prefix="manifest-stream-"))
+        self.addCleanup(lambda: shutil.rmtree(temp_dir, ignore_errors=True))
+        path = temp_dir / "file.bin"
+        path.write_bytes(data)
+        expected = (
+            len(data),
+            hashlib.sha256(data).hexdigest(),
+            raw_manifest.normalized_digest(data),
+            raw_manifest.first_heading(data),
+        )
+        for size in chunk_sizes:
+            self.assertEqual(raw_manifest.file_digests(path, chunk_size=size), expected, msg=f"{data[:40]!r} chunk {size}")
+
+    def test_chunked_digests_match_whole_file_functions(self) -> None:
+        for data in self.STREAM_CASES:
+            self.assert_stream_matches(data)
+
+    def test_chunked_digests_match_on_random_text(self) -> None:
+        rng = random.Random(1234)
+        alphabet = ["a", "B", "#", " ", "\n", "\r", "\t", "\u00e9", "\u00df", "\u2028", "\x85", "\U0001f600", "\u3000"]
+        for _ in range(150):
+            text = "".join(rng.choice(alphabet) for _ in range(rng.randint(0, 40)))
+            data = text.encode("utf-8")
+            if rng.random() < 0.2:
+                position = rng.randint(0, len(data))
+                data = data[:position] + b"\xff" + data[position:]
+            self.assert_stream_matches(data, chunk_sizes=(1, 2, 3, 5))
+
+    def test_manifest_entry_reads_in_chunks(self) -> None:
+        root = self.make_root()
+        path = root / "raw" / "alpha.md"
+        reads: list[int] = []
+        original_open = Path.open
+
+        def tracking_open(self_path, *args, **kwargs):
+            handle = original_open(self_path, *args, **kwargs)
+            original_read = handle.read
+
+            def read(size=-1):
+                reads.append(size)
+                return original_read(size)
+
+            handle.read = read
+            return handle
+
+        with mock.patch.object(Path, "open", tracking_open):
+            entry = raw_manifest.manifest_entry(path, "raw/alpha.md")
+
+        self.assertEqual(entry["first_heading"], "Alpha Title")
+        self.assertTrue(reads)
+        self.assertTrue(all(size == raw_manifest.CHUNK_SIZE for size in reads), msg=reads)
 
     def test_check_reports_duplicate_of_existing_raw_file(self) -> None:
         root = self.make_root()

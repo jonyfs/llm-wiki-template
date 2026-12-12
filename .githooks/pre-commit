@@ -1,0 +1,32 @@
+#!/usr/bin/env bash
+# Optional pre-commit hook: lints the wiki pages you changed and checks the agent copies before each commit.
+#
+# It is off by default. To turn it on for this clone, run once from the repository root:
+#   git config core.hooksPath .githooks
+# To turn it off again:
+#   git config --unset core.hooksPath
+# While core.hooksPath points here, Git ignores the hooks in .git/hooks.
+# To skip it for a single commit: git commit --no-verify
+set -uo pipefail
+
+root=$(git rev-parse --show-toplevel) || exit 1
+cd "$root" || exit 1
+
+if command -v python3 >/dev/null 2>&1; then PY=python3
+elif command -v python >/dev/null 2>&1; then PY=python
+else
+  echo "pre-commit: Python was not found, so the wiki checks were skipped." >&2
+  exit 0
+fi
+
+if ! "$PY" scripts/lint.py --changed-only --quiet; then
+  echo "pre-commit: the wiki lint found problems in the changed pages." >&2
+  echo "Run '$PY scripts/lint.py --changed-only' to see them, or commit with --no-verify to skip this check." >&2
+  exit 1
+fi
+
+if [ -f scripts/sync_agent_files.py ] && ! "$PY" scripts/sync_agent_files.py --check; then
+  echo "pre-commit: an agent copy (CLAUDE.md, .claude/skills, ...) differs from its source." >&2
+  echo "Run '$PY scripts/sync_agent_files.py' to refresh the copies, then stage them." >&2
+  exit 1
+fi

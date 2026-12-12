@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import ast
 import inspect
 import json
 import shutil
@@ -180,6 +181,7 @@ class ValidationHelperTests(unittest.TestCase):
 
 
 class PageLoadingTests(unittest.TestCase):
+    @unittest.skipIf(sys.version_info < (3, 10), "dataclass slots need Python 3.10")
     def test_pages_are_slotted_dataclasses(self) -> None:
         page = page_from_text(ROUND_TRIP_TEXT)
 
@@ -222,12 +224,136 @@ class PageLoadingTests(unittest.TestCase):
 
         self.assertEqual(rel_paths, ["wiki/sources/a.md", "wiki/sources/b.md", "wiki/sources/nested/c.md"])
 
+    @unittest.skipIf(sys.version_info < (3, 10), "dataclass slots need Python 3.10")
     def test_heading_is_slotted_dataclass(self) -> None:
         heading = wiki_schema.Heading(level=2, title="Summary", line_no=1)
 
         self.assertFalse(hasattr(heading, "__dict__"))
         with self.assertRaises(AttributeError):
             heading.unexpected_attribute = 1  # type: ignore[attr-defined]
+
+
+class PythonCompatibilityTests(unittest.TestCase):
+    def test_owned_scripts_parse_with_python_39_grammar(self) -> None:
+        for name in ("wiki_schema.py", "lint.py", "refresh.py"):
+            source = (REPO_ROOT / "scripts" / name).read_text(encoding="utf-8")
+            with self.subTest(script=name):
+                ast.parse(source, filename=name, feature_version=(3, 9))
+
+    def test_dataclass_options_request_slots_only_where_supported(self) -> None:
+        expected = {"slots": True} if sys.version_info >= (3, 10) else {}
+
+        self.assertEqual(wiki_schema._DATACLASS_OPTIONS, expected)
+
+
+class EncodingTests(unittest.TestCase):
+    def make_page(self, data: bytes) -> tuple[Path, Path]:
+        temp_dir = Path(tempfile.mkdtemp(prefix="encoding-"))
+        self.addCleanup(lambda: shutil.rmtree(temp_dir, ignore_errors=True))
+        (temp_dir / "wiki" / "concepts").mkdir(parents=True)
+        path = temp_dir / "wiki" / "concepts" / "bom.md"
+        path.write_bytes(data)
+        return temp_dir, path
+
+    def test_byte_order_mark_is_ignored_when_loading_a_page(self) -> None:
+        root, path = self.make_page(b"\xef\xbb\xbf" + ROUND_TRIP_TEXT.encode("utf-8"))
+
+        page = wiki_schema.load_page(path, root)
+
+        self.assertEqual(page.page_type, "source")
+        self.assertFalse(page.source_text.startswith("\ufeff"))
+
+    def test_non_utf8_page_is_a_schema_error_and_collected_by_discover_pages(self) -> None:
+        root, path = self.make_page(b'---\ntitle: "caf\xe9"\n---\n')
+
+        with self.assertRaisesRegex(WikiSchemaError, "^wiki/concepts/bom.md: page is not valid UTF-8$"):
+            wiki_schema.load_page(path, root)
+        errors: list[str] = []
+        self.assertEqual(wiki_schema.discover_pages(root, errors=errors), [])
+        self.assertEqual(errors, ["wiki/concepts/bom.md: page is not valid UTF-8"])
+
+
+class SingleQuotedScalarTests(unittest.TestCase):
+    def test_single_quoted_scalar_is_rejected_with_double_quote_hint(self) -> None:
+        with self.assertRaisesRegex(WikiSchemaError, "single-quoted scalar 'entity' is not supported; use double quotes"):
+            wiki_schema.parse_scalar("'entity'")
+
+    def test_single_quoted_list_item_is_rejected_with_label(self) -> None:
+        text = "---\ntitle: \"A\"\nsources:\n  - '[[raw/a.md]]'\n---\n"
+
+        with self.assertRaisesRegex(WikiSchemaError, "^wiki/concepts/a.md: single-quoted scalar"):
+            wiki_schema.parse_frontmatter_with_raw(text, "wiki/concepts/a.md")
+
+    def test_apostrophes_inside_unquoted_values_are_kept(self) -> None:
+        self.assertEqual(wiki_schema.parse_scalar("Ada's notes"), "Ada's notes")
+
+
+class FenceTests(unittest.TestCase):
+    def visible(self, body: str) -> list[str]:
+        return [line for _, line in wiki_schema.iter_body_lines(body)]
+
+    def test_tilde_line_does_not_close_backtick_fence(self) -> None:
+        body = "a\n```\n~~~\nhidden\n```\nb\n"
+
+        self.assertEqual(self.visible(body), ["a", "b"])
+
+    def test_shorter_backtick_run_does_not_close_longer_fence(self) -> None:
+        body = "a\n````md\n```\nhidden\n```\n````\nb\n"
+
+        self.assertEqual(self.visible(body), ["a", "b"])
+
+    def test_longer_closing_run_closes_fence(self) -> None:
+        self.assertEqual(self.visible("~~~\nhidden\n~~~~~\nb\n"), ["b"])
+
+    def test_run_followed_by_text_does_not_close_fence(self) -> None:
+        self.assertEqual(self.visible("```\n```python\nhidden\n```\nb\n"), ["b"])
+
+    def test_inline_code_with_backticks_on_one_line_is_not_a_fence(self) -> None:
+        self.assertEqual(self.visible("```code``` [[x]]\nb\n"), ["```code``` [[x]]", "b"])
+
+    def test_headings_inside_fences_are_ignored(self) -> None:
+        headings = wiki_schema.parse_headings("## A\n````\n```\n## Hidden\n````\n## B\n")
+
+        self.assertEqual([heading.title for heading in headings], ["A", "B"])
+
+
+class IndexEntryPatternTests(unittest.TestCase):
+    def test_hyphen_en_dash_and_em_dash_separators_are_accepted(self) -> None:
+        for separator in ("-", "\u2013", "\u2014"):
+            with self.subTest(separator=separator):
+                match = wiki_schema.INDEX_ENTRY_RE.match(f"- [[slug]] {separator} One-line summary.")
+                self.assertIsNotNone(match)
+                self.assertEqual(match.groups(), ("slug", "One-line summary."))
+
+    def test_alias_links_and_missing_spaces_are_accepted(self) -> None:
+        match = wiki_schema.INDEX_ENTRY_RE.match("- [[slug|Two Words]]\u2014summary")
+
+        self.assertEqual(match.groups(), ("slug|Two Words", "summary"))
+
+    def test_entry_without_summary_yields_blank_summary(self) -> None:
+        # Lint then reports "index entry must include a one-line summary" for it.
+        match = wiki_schema.INDEX_ENTRY_RE.match("- [[slug]] - ")
+
+        self.assertEqual(match.group(2).strip(), "")
+
+    def test_line_without_separator_does_not_match(self) -> None:
+        self.assertIsNone(wiki_schema.INDEX_ENTRY_RE.match("- [[slug]] summary"))
+
+
+class RawEscapeTests(unittest.TestCase):
+    def test_escapes_raw_flags_only_traversing_raw_links(self) -> None:
+        self.assertTrue(wiki_schema.escapes_raw("[[raw/../etc/passwd]]"))
+        self.assertFalse(wiki_schema.escapes_raw("[[raw/a.md]]"))
+        self.assertFalse(wiki_schema.escapes_raw("[[some-page]]"))
+
+    def test_refresh_validation_rejects_sources_that_escape_raw(self) -> None:
+        page = page_from_text(
+            "---\ntitle: \"C\"\ntype: \"concept\"\nsources:\n  - \"[[raw/../etc/passwd]]\"\n---\n\nLead.\n",
+            label="wiki/concepts/c.md",
+        )
+
+        with self.assertRaisesRegex(WikiSchemaError, "must point inside `raw/`"):
+            wiki_schema.validate_refresh_pages([page], Path("."))
 
 
 class AtomicWriteTests(unittest.TestCase):
@@ -289,6 +415,141 @@ class ScriptCacheTests(unittest.TestCase):
         cache.save()
 
         self.assertFalse((root / ".cache").exists())
+
+    def write_round_trip_page(self, root: Path) -> Path:
+        path = root / "wiki" / "sources" / "round-trip.md"
+        path.parent.mkdir(parents=True)
+        path.write_text(ROUND_TRIP_TEXT, encoding="utf-8")
+        return path
+
+    def test_page_metadata_round_trips_with_key_order_and_original_quoting(self) -> None:
+        root = self.make_root()
+        path = self.write_round_trip_page(root)
+        first = wiki_schema.ScriptCache(root)
+        fresh = wiki_schema.load_page(path, root, first, need_body=False)
+        first.save()
+
+        cached = wiki_schema.load_page(path, root, wiki_schema.ScriptCache(root), need_body=False)
+
+        self.assertIsNotNone(fresh.source_text)
+        self.assertEqual(list(cached.frontmatter.items()), list(fresh.frontmatter.items()))
+        self.assertEqual(cached.raw_frontmatter, fresh.raw_frontmatter)
+        self.assertEqual(cached.raw_frontmatter["published_at"], "2026-04-08")  # unquoted in the file
+        self.assertEqual((cached.body, cached.source_text), ("", None))
+        cached.body = fresh.body
+        self.assertEqual(wiki_schema.serialize_page(cached), ROUND_TRIP_TEXT)
+
+    def test_default_load_page_always_returns_the_body(self) -> None:
+        root = self.make_root()
+        path = self.write_round_trip_page(root)
+        first = wiki_schema.ScriptCache(root)
+        wiki_schema.load_page(path, root, first)
+        first.save()
+
+        page = wiki_schema.load_page(path, root, wiki_schema.ScriptCache(root))
+
+        self.assertIn("Lead text for the round-trip page.", page.body)
+        self.assertNotIn("Lead text", (root / ".cache" / "wiki-scripts.json").read_text(encoding="utf-8"))
+
+    def test_changed_page_misses_the_cache_and_drops_extras(self) -> None:
+        root = self.make_root()
+        path = self.write_round_trip_page(root)
+        first = wiki_schema.ScriptCache(root)
+        wiki_schema.load_page(path, root, first, need_body=False)
+        first.put_extra("wiki/sources/round-trip.md", "lint", {"links": []})
+        first.save()
+        second = wiki_schema.ScriptCache(root)
+        wiki_schema.load_page(path, root, second, need_body=False)
+        self.assertEqual(second.get_extra("wiki/sources/round-trip.md", "lint"), {"links": []})
+
+        path.write_text(ROUND_TRIP_TEXT + "\nMore text.\n", encoding="utf-8")
+        third = wiki_schema.ScriptCache(root)
+        page = wiki_schema.load_page(path, root, third, need_body=False)
+
+        self.assertIn("More text.", page.body)
+        self.assertIsNone(third.get_extra("wiki/sources/round-trip.md", "lint"))
+
+    def test_cache_from_an_older_version_is_ignored(self) -> None:
+        root = self.make_root()
+        path = self.write_round_trip_page(root)
+        (root / ".cache").mkdir()
+        stat = path.stat()
+        (root / ".cache" / "wiki-scripts.json").write_text(
+            json.dumps(
+                {
+                    "version": 1,
+                    "digests": {},
+                    "pages": {
+                        "wiki/sources/round-trip.md": {
+                            "mtime_ns": stat.st_mtime_ns,
+                            "size": stat.st_size,
+                            "frontmatter": {"title": "Stale"},
+                            "raw": {"title": '"Stale"'},
+                            "body": "stale body",
+                        }
+                    },
+                }
+            ),
+            encoding="utf-8",
+        )
+
+        page = wiki_schema.load_page(path, root, wiki_schema.ScriptCache(root), need_body=False)
+
+        self.assertNotEqual(page.frontmatter["title"], "Stale")
+        self.assertIn("Lead text", page.body)
+
+
+class FastPathHelperTests(unittest.TestCase):
+    def make_root(self) -> Path:
+        temp_dir = Path(tempfile.mkdtemp(prefix="fastpath-"))
+        self.addCleanup(lambda: shutil.rmtree(temp_dir, ignore_errors=True))
+        return temp_dir
+
+    def test_relative_posix_matches_relative_to(self) -> None:
+        root = self.make_root()
+        cases = [
+            (root, root / "wiki" / "sources" / "a.md"),
+            (root, root / "wiki" / "sources" / "subject" / "a.md"),
+            (Path("."), Path("wiki") / "concepts" / "b.md"),
+            (Path("repo"), Path("repo") / "raw" / "x.md"),
+            (Path(root.anchor), root / "wiki" / "c.md"),
+        ]
+        for base, path in cases:
+            self.assertEqual(wiki_schema.relative_posix(path, base), path.relative_to(base).as_posix(), msg=str(path))
+        with self.assertRaises(ValueError):
+            wiki_schema.relative_posix(Path("elsewhere") / "a.md", root)
+        with self.assertRaises(ValueError):
+            wiki_schema.relative_posix(Path(str(root) + "-sibling") / "a.md", root)
+
+    def test_known_raw_files_lists_regular_files_without_following_symlinks(self) -> None:
+        root = self.make_root()
+        self.assertEqual(wiki_schema.known_raw_files(root), frozenset())
+        (root / "raw" / "sub" / "deeper").mkdir(parents=True)
+        (root / "raw" / "a.md").write_text("a\n", encoding="utf-8")
+        (root / "raw" / ".hidden.md").write_text("h\n", encoding="utf-8")
+        (root / "raw" / "sub" / "deeper" / "b.pdf").write_bytes(b"%PDF")
+        expected = {"raw/a.md", "raw/.hidden.md", "raw/sub/deeper/b.pdf"}
+        try:
+            (root / "raw" / "link.md").symlink_to(root / "raw" / "a.md")
+            (root / "raw" / "linkdir").symlink_to(root / "raw" / "sub", target_is_directory=True)
+        except (OSError, NotImplementedError):
+            pass
+
+        self.assertEqual(wiki_schema.known_raw_files(root), frozenset(expected))
+
+    def test_iter_page_files_matches_iter_page_paths(self) -> None:
+        root = self.make_root()
+        for rel in ("wiki/sources/a.md", "wiki/sources/subject/b.md", "wiki/concepts/c.md", "wiki/concepts/.d.md"):
+            (root / rel).parent.mkdir(parents=True, exist_ok=True)
+            (root / rel).write_text("x\n", encoding="utf-8")
+        (root / "wiki" / "concepts" / "notes.txt").write_text("x\n", encoding="utf-8")
+
+        paths = list(wiki_schema.iter_page_paths(root))
+        files = list(wiki_schema.iter_page_files(root))
+
+        self.assertEqual([path.relative_to(root).as_posix() for path in paths], [rel for _, rel in files])
+        self.assertEqual([Path(path) for path, _ in files], paths)
+        self.assertEqual([rel for _, rel in files], ["wiki/sources/a.md", "wiki/sources/subject/b.md", "wiki/concepts/c.md"])
 
 
 if __name__ == "__main__":

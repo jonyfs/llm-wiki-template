@@ -10,7 +10,7 @@ published_at: "2026-04-08"
 canonical_url: "https://example.com/alpha"
 sources:
   - "[[raw/alpha.md]]"
-raw_sha256: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+raw_sha256: "35b43dbfbd97d25be7b3bc69b293aadc6021e0b59ef900018373972c61109afa"
 created_at: "2026-04-08"
 updated_at: "2026-04-08"
 ---

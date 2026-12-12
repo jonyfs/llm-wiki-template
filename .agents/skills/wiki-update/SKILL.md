@@ -43,7 +43,7 @@ The version your notebook started from is recorded in `.agents/template.lock`. W
 5. **Migrate existing wiki content.** Read the new `docs/migration.md`. Run `python3 scripts/lint.py`. Fix what the migration notes or lint report with `wiki-maintenance` and `wiki-writing`. Never touch `raw/`.
 6. **Verify.** Run `python3 -m unittest discover -s tests -t .` and `python3 scripts/lint.py`. Confirm no `*.template-new` or `*.template-base` file is left, `wiki-router` lists the new skills, and `git status` shows only files you expect.
 7. **Record the base.** If there were conflicts, run `bash scripts/update-llm-wiki.sh --finish`. It refuses while unresolved files remain, then writes the new base to `.agents/template.lock`. Without conflicts the lock is already written.
-8. **Hand over.** The script appended a line to `wiki/log.md`. Check that it reads well. Show `git diff --stat`, commit with "Update template files to <short sha>", and stop there. Push or open a pull request only if the user asks.
+8. **Hand over.** The script appended a line to `wiki/log.md`. Check that it reads well. Show `git diff --stat` and offer one commit with the message "Update template files to <short sha>". Commit only after the user agrees, then stop there. Push or open a pull request only if the user asks.
 
 ## What to tell the user
 

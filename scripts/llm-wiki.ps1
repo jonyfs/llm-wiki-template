@@ -21,6 +21,7 @@ switch ($Command) {
   'new' {
     # A separate process, so the installer's own exit handling stays in its own window.
     powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot 'install-windows.ps1')
+    exit $LASTEXITCODE
   }
   'update' {
     $previous = $ErrorActionPreference

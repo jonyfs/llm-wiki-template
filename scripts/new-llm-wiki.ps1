@@ -46,22 +46,33 @@ if (Test-Path -LiteralPath $Name) {
 if (-not (Get-Command git -ErrorAction SilentlyContinue)) { Fail 'git is required. The Windows installer installs it for you.' }
 
 # The Microsoft Store alias for python is on PATH on many machines but does not run. Check that it works.
+# The template's checks need Python 3.9 or newer. An older Python skips them, like a missing one.
 $HasPython = $false
 if (Get-Command python -ErrorAction SilentlyContinue) {
   $pyVersion = Invoke-Native { python --version 2>&1 }
-  $HasPython = ($LASTEXITCODE -eq 0 -and "$pyVersion" -match 'Python 3')
+  if ($LASTEXITCODE -eq 0 -and "$pyVersion" -match 'Python (\d+)\.(\d+)') {
+    $pyMajor = [int]$Matches[1]
+    $pyMinor = [int]$Matches[2]
+    if ($pyMajor -eq 3 -and $pyMinor -ge 9) {
+      $HasPython = $true
+    } else {
+      Write-Host "note: the template's checks need Python 3.9 or newer, and this computer has $pyVersion. They will be skipped."
+    }
+  }
 }
-
-# The exact template commit the copy starts from, so scripts/update-llm-wiki.sh knows its base later.
-$TemplateRef = ''
-$lsRemote = Invoke-Native { git ls-remote $TemplateUrl "refs/heads/$TemplateBranch" 2>$null }
-if ($LASTEXITCODE -eq 0 -and $lsRemote) { $TemplateRef = (@($lsRemote)[0] -split "`t")[0] }
 
 Write-Host "Cloning $TemplateUrl ($TemplateBranch) into $Name ..."
 Invoke-Native { git clone --quiet --depth 1 --branch $TemplateBranch $TemplateUrl $Name }
 if ($LASTEXITCODE -ne 0) { Fail 'the template could not be downloaded. Check your internet connection and run this again.' }
 
 Set-Location -LiteralPath $Name
+
+# The exact template commit the copy starts from, so scripts/update-llm-wiki.sh knows its base later.
+# Read it from the clone itself, before its history is removed, so it is the commit the files came from.
+$TemplateRef = ''
+$head = Invoke-Native { git rev-parse HEAD 2>$null }
+if ($LASTEXITCODE -eq 0 -and $head) { $TemplateRef = "$(@($head)[0])".Trim() }
+
 Remove-Item -LiteralPath '.git' -Recurse -Force
 
 # Everything below deletes files, so make sure this really is a template copy before touching anything.
@@ -69,8 +80,11 @@ if (-not ((Test-Path 'AGENTS.md') -and (Test-Path '.agents/skills') -and (Test-P
   Fail 'this does not look like the LLM Wiki Template; stopping before any cleanup.'
 }
 
-# Template-only files: the author's citation file and the internal improvement catalog.
-Remove-IfExists 'CITATION.cff', 'IMPROVEMENTS.md', 'docs/images', 'tests/test_readme.py'
+# Template-only files: the author's citation file, the internal improvement catalog, the template's changelog,
+# the issue link to the template's security advisories, and the generator of the site's llms-full.txt with its test.
+# .agents/template-manifest marks them never, so updates do not bring them back.
+Remove-IfExists 'CITATION.cff', 'IMPROVEMENTS.md', 'CHANGELOG.md', 'docs/images', 'tests/test_readme.py',
+  '.github/ISSUE_TEMPLATE/config.yml', 'scripts/build_llms_full.py', 'tests/test_build_llms_full.py'
 
 if ($TemplateRef) {
   $lock = "template=$TemplateUrl`nref=$TemplateRef`nupdated=$(Get-Date -Format yyyy-MM-dd)`n"
@@ -81,18 +95,16 @@ if (-not $KeepPages) {
   Write-Host "Removing the template's GitHub Pages site and its workflows ..."
   Remove-IfExists 'github-pages', '.github/workflows/pages.yml', '.github/workflows/lighthouse.yml',
     'PAGES_IMPROVEMENTS.md', 'PAGES_GROWTH_200.md', 'DISCOVERABILITY.md', 'DESIGN_SYSTEM.md',
-    'tests/test_github_pages.py'
+    'tests/test_github_pages.py', 'tests/test_site_i18n.py'
 }
 
 $Today = Get-Date -Format yyyy-MM-dd
 
-# AGENTS.md: drop the rules about keeping the template's site in sync, which no longer apply.
+# AGENTS.md: drop the pointer to the template's site sync rule (in CONTRIBUTING.md), which no longer applies.
 if (-not $KeepPages) {
   $agentsPath = Join-Path (Get-Location) 'AGENTS.md'
   $agents = [System.IO.File]::ReadAllText($agentsPath)
   $agents = [regex]::Replace($agents, '(?s)\r?\n## GitHub Pages synchronization\r?\n.*?(?=\r?\n## )', '')
-  $agents = $agents.Replace(', the GitHub Pages copy in `github-pages/`,', ',')
-  $agents = [regex]::Replace($agents, ' Pages with translations \(`github-pages/assets/i18n\.js`\) need the same pass in every language\.', '')
   [System.IO.File]::WriteAllText($agentsPath, $agents, $Utf8)
   # The agent copies must match AGENTS.md byte for byte (the template's mirror check), so refresh them now.
   foreach ($copy in 'CLAUDE.md', '.cursorrules', '.github/copilot-instructions.md') {
@@ -138,15 +150,25 @@ if ($LASTEXITCODE -ne 0) { Write-Host 'note: could not commit. Set git user.name
 
 if (-not $NoCheck -and $HasPython) {
   Write-Host 'Running the template''s checks. They run code from the template you just downloaded ...'
-  $ok = Invoke-Native {
-    python -m unittest discover -s tests -t . *> $null
-    $unitOk = ($LASTEXITCODE -eq 0)
-    python scripts/lint.py *> $null
-    $unitOk -and ($LASTEXITCODE -eq 0)
+  $checks = @(
+    @{ Label = 'python -m unittest discover -s tests -t .'; Args = @('-m', 'unittest', 'discover', '-s', 'tests', '-t', '.') },
+    @{ Label = 'python scripts/lint.py'; Args = @('scripts/lint.py') }
+  )
+  $allOk = $true
+  foreach ($check in $checks) {
+    $checkArgs = $check.Args
+    $output = Invoke-Native { python @checkArgs 2>&1 | ForEach-Object { "$_" } }
+    if ($LASTEXITCODE -ne 0) {
+      $allOk = $false
+      Write-Host "warning: this check failed: $($check.Label)"
+      Write-Host 'Last lines of its output:'
+      @($output) | Select-Object -Last 40 | ForEach-Object { Write-Host "  $_" }
+      Write-Host "Run '$($check.Label)' inside $Name to see the full output."
+    }
   }
-  if ($ok) { Write-Host 'Checks passed.' } else { Write-Host "warning: a check failed. Run 'python -m unittest discover -s tests -t .' and 'python scripts/lint.py' inside $Name to see why." }
+  if ($allOk) { Write-Host 'Checks passed.' }
 } elseif (-not $HasPython) {
-  Write-Host 'note: python is not installed, so the template''s checks were skipped. The wiki still works.'
+  Write-Host 'note: Python 3.9 or newer was not found, so the template''s checks were skipped. The wiki still works.'
 }
 
 Write-Host ''

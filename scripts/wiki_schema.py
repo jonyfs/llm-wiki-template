@@ -7,6 +7,7 @@ import json
 import os
 import re
 import stat
+import sys
 import tempfile
 from collections.abc import Iterator
 from dataclasses import dataclass, field
@@ -88,7 +89,14 @@ RAW_SHA256_RE = re.compile(r"[0-9a-f]{64}")
 HEADING_RE = re.compile(r"^(#{2,6})\s+(.+?)\s*$")
 FOOTNOTE_DEF_RE = re.compile(r"^\[\^[^\]]+\]:")
 CLAIM_LED_EVIDENCE_RE = re.compile(r"^\s*-\s+[^:\n]+:\s+.*\[\[[^\]]+\]\].*$")
-CACHE_VERSION = 1
+# Opening or closing code fence: a run of 3+ backticks or tildes, then the rest of the line.
+FENCE_RE = re.compile(r"^[ \t]*(`{3,}|~{3,})(.*)$")
+# Separator between `[[slug]]` and its summary in a wiki/index.md entry: hyphen, en dash, or em dash,
+# with optional spaces or tabs on either side (the same characters scripts/wiki_index.py accepts).
+INDEX_ENTRY_SEPARATOR = r"[ \t]*[-\u2013\u2014][ \t]*"
+INDEX_ENTRY_RE = re.compile(r"^\s*-\s+\[\[([^\]]+)\]\]" + INDEX_ENTRY_SEPARATOR + r"(.+?)\s*$")
+# 2: page entries keep frontmatter as ordered pairs plus per-script extras, and no page bodies.
+CACHE_VERSION = 2
 CACHE_DIR_NAME = ".cache"
 CACHE_FILE_NAME = "wiki-scripts.json"
 
@@ -104,7 +112,11 @@ class BodyLink(NamedTuple):
     footnote: bool
 
 
-@dataclass(slots=True)
+# `slots=True` needs Python 3.10; on 3.9 the dataclasses keep a regular `__dict__`.
+_DATACLASS_OPTIONS = {"slots": True} if sys.version_info >= (3, 10) else {}
+
+
+@dataclass(**_DATACLASS_OPTIONS)
 class MarkdownPage:
     path: Path
     rel_path: str
@@ -116,7 +128,7 @@ class MarkdownPage:
     source_text: str | None = None
 
 
-@dataclass(slots=True)
+@dataclass(**_DATACLASS_OPTIONS)
 class Heading:
     level: int
     title: str
@@ -129,6 +141,8 @@ def parse_scalar(raw: str) -> str:
         return ""
     if len(value) >= 2 and value[0] == value[-1] == '"':
         return unescape_double_quoted(value[1:-1])
+    if len(value) >= 2 and value[0] == value[-1] == "'":
+        raise WikiSchemaError(f"single-quoted scalar {value} is not supported; use double quotes")
     return value
 
 
@@ -254,14 +268,64 @@ def serialize_page(page: MarkdownPage) -> str:
     return "".join(lines) + page.body
 
 
-def load_page(path: Path, root: Path, cache: ScriptCache | None = None) -> MarkdownPage:
-    rel_path = path.relative_to(root).as_posix()
+def relative_posix(path: Path, root: Path) -> str:
+    """`path.relative_to(root).as_posix()`, by string prefix when `path` sits under `root` as written.
+
+    `Path.relative_to` is slow in large loops; any path that does not start with the root prefix
+    (a relative root such as `.`, a different spelling) falls back to it, with the same result.
+    """
+    prefix = os.path.join(str(root), "")
+    text = str(path)
+    if text.startswith(prefix) and len(text) > len(prefix):
+        rel = text[len(prefix) :]
+        return rel.replace(os.sep, "/") if os.sep != "/" else rel
+    return path.relative_to(root).as_posix()
+
+
+def known_raw_files(root: Path) -> frozenset[str]:
+    """Every regular file under `raw/` as `raw/<posix path>`, found without following symlinks.
+
+    A target in this set resolves inside `raw/` and is a file, so callers can skip `resolve()` and
+    `is_file()` for it. A target outside the set is not necessarily missing (another spelling, a
+    case-insensitive file system, a symlink): callers fall back to the file system for those.
+    """
+    found: list[str] = []
+    pending = [(os.path.join(str(root), "raw"), "raw")]
+    while pending:
+        directory, rel_dir = pending.pop()
+        try:
+            with os.scandir(directory) as entries:
+                for entry in entries:
+                    try:
+                        if entry.is_symlink():
+                            continue
+                        if entry.is_dir(follow_symlinks=False):
+                            pending.append((entry.path, f"{rel_dir}/{entry.name}"))
+                        elif entry.is_file(follow_symlinks=False):
+                            found.append(f"{rel_dir}/{entry.name}")
+                    except OSError:
+                        continue
+        except OSError:
+            continue
+    return frozenset(found)
+
+
+def load_page(path: Path, root: Path, cache: ScriptCache | None = None, need_body: bool = True) -> MarkdownPage:
+    """Parse one page. With `cache` and `need_body=False`, an unchanged page comes from the cache
+    without being read: its `body` is "" and its `source_text` None, so callers that need the body
+    later must load the page again (refresh does, before writing). The default always returns the body.
+    """
+    rel_path = relative_posix(path, root)
     slug = path.stem
     stamp = None
     if cache is not None:
         file_stat = path.stat()
         stamp = (file_stat.st_mtime_ns, file_stat.st_size)
         cached = cache.get_page(rel_path, stamp)
+        if cached is None and not need_body:
+            meta = cache.get_meta(rel_path, stamp)
+            if meta is not None:
+                cached = (meta[0], meta[1], "")
         if cached is not None:
             frontmatter, raw, body = cached
             return MarkdownPage(
@@ -274,7 +338,7 @@ def load_page(path: Path, root: Path, cache: ScriptCache | None = None) -> Markd
                 raw_frontmatter=raw,
             )
 
-    text = path.read_text(encoding="utf-8")
+    text = read_page_text(path, rel_path)
     frontmatter, raw, body = parse_frontmatter_with_raw(text, rel_path)
     if cache is not None and stamp is not None:
         cache.put_page(rel_path, stamp, frontmatter, raw, body)
@@ -290,17 +354,27 @@ def load_page(path: Path, root: Path, cache: ScriptCache | None = None) -> Markd
     )
 
 
+def read_page_text(path: Path, label: str | Path) -> str:
+    """Read a page as UTF-8, dropping a leading byte-order mark; undecodable bytes raise WikiSchemaError."""
+    try:
+        return path.read_text(encoding="utf-8-sig")
+    except UnicodeDecodeError:
+        raise WikiSchemaError(f"{label}: page is not valid UTF-8") from None
+
+
 def read_page(path: Path, root: Path) -> MarkdownPage:
     return load_page(path, root)
 
 
-def iter_page_paths(root: Path) -> Iterator[Path]:
+def _iter_page_names(root: Path) -> Iterator[tuple[str, str | None, str]]:
+    """(content directory, subject folder or None, file name) for each content page, in page order."""
     # Content pages may live directly under wiki/<type>/ or one level deeper
     # under a subject folder (wiki/<type>/<subject>/), to keep large wikis
     # from accumulating hundreds of files in a single flat directory.
+    wiki_dir = os.path.join(str(root), "wiki")
     for directory in CONTENT_DIRS:
-        content_dir = root / "wiki" / directory
-        if not content_dir.is_dir():
+        content_dir = os.path.join(wiki_dir, directory)
+        if not os.path.isdir(content_dir):
             continue
         with os.scandir(content_dir) as entries:
             all_entries = list(entries)
@@ -315,17 +389,37 @@ def iter_page_paths(root: Path) -> Iterator[Path]:
             if entry.is_dir() and not entry.name.startswith(".")
         )
         for name in direct_files:
-            yield content_dir / name
+            yield directory, None, name
         for subject in subject_dirs:
-            subject_dir = content_dir / subject
-            with os.scandir(subject_dir) as entries:
+            with os.scandir(os.path.join(content_dir, subject)) as entries:
                 names = sorted(
                     entry.name
                     for entry in entries
                     if entry.is_file() and entry.name.endswith(".md") and not entry.name.startswith(".")
                 )
             for name in names:
-                yield subject_dir / name
+                yield directory, subject, name
+
+
+def iter_page_paths(root: Path) -> Iterator[Path]:
+    content_dirs: dict[tuple[str, str | None], Path] = {}
+    for directory, subject, name in _iter_page_names(root):
+        parent = content_dirs.get((directory, subject))
+        if parent is None:
+            parent = root / "wiki" / directory if subject is None else root / "wiki" / directory / subject
+            content_dirs[(directory, subject)] = parent
+        yield parent / name
+
+
+def iter_page_files(root: Path) -> Iterator[tuple[str, str]]:
+    """(file system path, `wiki/...` posix path) for each content page, in `iter_page_paths` order,
+    without building Path objects (cheaper when only the file needs a stat or a read)."""
+    wiki_dir = os.path.join(str(root), "wiki")
+    for directory, subject, name in _iter_page_names(root):
+        if subject is None:
+            yield os.path.join(wiki_dir, directory, name), f"wiki/{directory}/{name}"
+        else:
+            yield os.path.join(wiki_dir, directory, subject, name), f"wiki/{directory}/{subject}/{name}"
 
 
 def iter_page_slugs(root: Path) -> Iterator[str]:
@@ -337,12 +431,16 @@ def discover_pages(
     root: Path,
     errors: list[str] | None = None,
     cache: ScriptCache | None = None,
+    need_body: bool = True,
 ) -> list[MarkdownPage]:
-    """Parse every content page once. With `errors`, unparseable pages are collected instead of raised."""
+    """Parse every content page once. With `errors`, unparseable pages are collected instead of raised.
+
+    `need_body=False` lets unchanged pages come from `cache` without a body (see `load_page`).
+    """
     pages: list[MarkdownPage] = []
     for path in iter_page_paths(root):
         try:
-            pages.append(load_page(path, root, cache))
+            pages.append(load_page(path, root, cache, need_body))
         except WikiSchemaError as exc:
             if errors is None:
                 raise
@@ -362,6 +460,12 @@ def split_wikilink(link: str) -> str | None:
     return link_target(match.group(1))
 
 
+def escapes_raw(link: str) -> bool:
+    """True when a `[[raw/...]]` link uses `..` to point outside `raw/` (raw_target returns None for it)."""
+    target = split_wikilink(link)
+    return bool(target and target.startswith("raw/") and raw_target(link) is None)
+
+
 def raw_target(link: str) -> str | None:
     target = split_wikilink(link)
     if not target or not target.startswith("raw/"):
@@ -379,15 +483,27 @@ def wiki_target(link: str) -> str | None:
 
 
 def iter_body_lines(body: str) -> Iterator[tuple[int, str]]:
-    """Yield (line number, line) for body lines outside fenced code blocks."""
-    in_fence = False
+    """Yield (line number, line) for body lines outside fenced code blocks.
+
+    As in CommonMark, a fence closes only on a line of the same character (backtick or tilde)
+    at least as long as the opening run, with nothing but whitespace after it.
+    """
+    fence: tuple[str, int] | None = None
     for line_no, line in enumerate(body.splitlines(), start=1):
-        stripped = line.strip()
-        if stripped.startswith("```") or stripped.startswith("~~~"):
-            in_fence = not in_fence
-            continue
-        if not in_fence:
+        match = FENCE_RE.match(line)
+        if fence is None:
+            # A backtick run followed by more backticks on the line is inline code, not a fence.
+            if match and not (match.group(1)[0] == "`" and "`" in match.group(2)):
+                fence = (match.group(1)[0], len(match.group(1)))
+                continue
             yield line_no, line
+        elif (
+            match
+            and match.group(1)[0] == fence[0]
+            and len(match.group(1)) >= fence[1]
+            and not match.group(2).strip()
+        ):
+            fence = None
 
 
 def iter_body_links(body: str) -> Iterator[BodyLink]:
@@ -405,6 +521,21 @@ def sha256_file(path: Path) -> str:
         for chunk in iter(lambda: handle.read(65536), b""):
             digest.update(chunk)
     return digest.hexdigest()
+
+
+def _copy_values(values: dict[str, object]) -> dict[str, object]:
+    """Copy a frontmatter dict deep enough for its shapes: values are strings or lists of strings."""
+    return {
+        key: value if isinstance(value, str) else list(value) if isinstance(value, list) else copy.deepcopy(value)
+        for key, value in values.items()
+    }
+
+
+def _canonical_raw(value: object) -> object:
+    """The raw frontmatter text `serialize_page` would write for `value`: quoted scalars, item by item."""
+    if isinstance(value, list):
+        return [quote_scalar(item) for item in value]
+    return quote_scalar(value)
 
 
 def _stamp(path: Path) -> tuple[int, int]:
@@ -426,6 +557,10 @@ class ScriptCache:
         self.pages: dict[str, dict[str, object]] = {}
         self._seen_digests: set[str] = set()
         self._seen_pages: set[str] = set()
+        # Page entries confirmed unchanged (or freshly recorded) in this run; only these carry extras.
+        self._current: dict[str, dict[str, object]] = {}
+        # True once the in-memory state differs from the file on disk, so save() can skip the rewrite.
+        self._dirty = True
         if enabled:
             self._load()
 
@@ -436,10 +571,11 @@ class ScriptCache:
             return
         if not isinstance(loaded, dict) or loaded.get("version") != CACHE_VERSION:
             return
-        if isinstance(loaded.get("digests"), dict):
-            self.digests = loaded["digests"]
-        if isinstance(loaded.get("pages"), dict):
-            self.pages = loaded["pages"]
+        if not (isinstance(loaded.get("digests"), dict) and isinstance(loaded.get("pages"), dict)):
+            return
+        self.digests = loaded["digests"]
+        self.pages = loaded["pages"]
+        self._dirty = False
 
     def digest(self, path: Path, rel_path: str) -> str:
         mtime_ns, size = _stamp(path)
@@ -455,21 +591,56 @@ class ScriptCache:
             return entry["sha256"]
         digest = sha256_file(path)
         self.digests[rel_path] = {"mtime_ns": mtime_ns, "size": size, "sha256": digest}
+        self._dirty = True
         return digest
 
-    def get_page(
-        self, rel_path: str, stamp: tuple[int, int]
-    ) -> tuple[dict[str, object], dict[str, object], str] | None:
+    def _entry(self, rel_path: str, stamp: tuple[int, int]) -> dict[str, object] | None:
+        """The page entry for `rel_path` when it was recorded at this (mtime_ns, size), else None."""
         self._seen_pages.add(rel_path)
         entry = self.pages.get(rel_path)
         if not self.enabled or not isinstance(entry, dict):
             return None
         if entry.get("mtime_ns") != stamp[0] or entry.get("size") != stamp[1]:
             return None
-        frontmatter, raw, body = entry.get("frontmatter"), entry.get("raw"), entry.get("body")
-        if not (isinstance(frontmatter, dict) and isinstance(raw, dict) and isinstance(body, str)):
+        self._current[rel_path] = entry
+        return entry
+
+    def get_page(
+        self, rel_path: str, stamp: tuple[int, int]
+    ) -> tuple[dict[str, object], dict[str, object], str] | None:
+        """(frontmatter, raw, body) for an unchanged page whose body is cached, else None.
+
+        Since cache version 2 page bodies are not stored, so this misses; `get_meta` returns the parsed
+        frontmatter without the body.
+        """
+        entry = self._entry(rel_path, stamp)
+        if entry is None:
             return None
-        return copy.deepcopy(frontmatter), copy.deepcopy(raw), body
+        meta = self._meta(entry)
+        body = entry.get("body")
+        if meta is None or not isinstance(body, str):
+            return None
+        return meta[0], meta[1], body
+
+    def get_meta(self, rel_path: str, stamp: tuple[int, int]) -> tuple[dict[str, object], dict[str, object]] | None:
+        """(frontmatter, raw) for an unchanged page, else None."""
+        entry = self._entry(rel_path, stamp)
+        return None if entry is None else self._meta(entry)
+
+    @staticmethod
+    def _meta(entry: dict[str, object]) -> tuple[dict[str, object], dict[str, object]] | None:
+        # Frontmatter is stored as [key, value] pairs: save() sorts dict keys, and key order matters
+        # when refresh writes a page back.
+        # `raw` keeps only the values whose source text differs from the canonical quoted form.
+        try:
+            frontmatter = _copy_values(dict(entry["frontmatter"]))
+            raw = {key: _canonical_raw(value) for key, value in frontmatter.items()}
+            raw.update(_copy_values(dict(entry["raw"])))
+        except (KeyError, TypeError, ValueError):
+            return None
+        if raw.keys() != frontmatter.keys():
+            return None
+        return frontmatter, raw
 
     def put_page(
         self,
@@ -479,20 +650,54 @@ class ScriptCache:
         raw: dict[str, object],
         body: str,
     ) -> None:
+        """Record a freshly parsed page. The body is not stored. A page already recorded at the same
+        (mtime_ns, size) keeps its entry and `put_extra` data; a changed page loses them."""
         self._seen_pages.add(rel_path)
         if not self.enabled:
             return
-        self.pages[rel_path] = {
+        existing = self._current.get(rel_path)
+        if (
+            existing is not None
+            and existing.get("mtime_ns") == stamp[0]
+            and existing.get("size") == stamp[1]
+            and self._meta(existing) is not None
+        ):
+            return
+        entry: dict[str, object] = {
             "mtime_ns": stamp[0],
             "size": stamp[1],
-            "frontmatter": copy.deepcopy(frontmatter),
-            "raw": copy.deepcopy(raw),
-            "body": body,
+            "frontmatter": [[key, value] for key, value in _copy_values(frontmatter).items()],
+            "raw": [
+                [key, value] for key, value in _copy_values(raw).items() if value != _canonical_raw(frontmatter.get(key))
+            ],
         }
+        self.pages[rel_path] = entry
+        self._current[rel_path] = entry
+        self._dirty = True
+
+    def get_extra(self, rel_path: str, name: str) -> object | None:
+        """Data a script attached with `put_extra` to a page checked unchanged in this run, else None."""
+        entry = self._current.get(rel_path)
+        extra = entry.get("extra") if entry is not None else None
+        return extra.get(name) if isinstance(extra, dict) else None
+
+    def put_extra(self, rel_path: str, name: str, value: object) -> None:
+        """Attach JSON-serializable data derived from the page's current content (no-op when the page
+        was not loaded through this cache in this run)."""
+        entry = self._current.get(rel_path)
+        if not self.enabled or entry is None:
+            return
+        extra = entry.get("extra")
+        if not isinstance(extra, dict):
+            extra = entry["extra"] = {}
+        extra[name] = value
+        self._dirty = True
 
     def save(self) -> None:
         if not self.enabled:
             return
+        if not self._dirty and self._seen_digests.issuperset(self.digests) and self._seen_pages.issuperset(self.pages):
+            return  # Nothing changed and nothing to prune: the file on disk already holds this state.
         payload = {
             "version": CACHE_VERSION,
             "digests": {key: value for key, value in self.digests.items() if key in self._seen_digests},
@@ -636,6 +841,9 @@ def validate_refresh_pages(
         sources = ensure_list(page.rel_path, "sources", page.frontmatter.get("sources", []))
         page.frontmatter["sources"] = sources
 
+        for item in sources:
+            if escapes_raw(item):
+                raise WikiSchemaError(f"{page.rel_path}: `sources` item must point inside `raw/`: {item}")
         raw_links = [target for target in (raw_target(item) for item in sources) if target]
         if page.page_type == "source":
             if len(raw_links) != 1:

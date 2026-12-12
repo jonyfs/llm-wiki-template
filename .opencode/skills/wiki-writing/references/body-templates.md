@@ -1,6 +1,6 @@
 # Body templates and example frontmatter
 
-Read on demand. Holds the required section families per page type and the example frontmatter moved out of AGENTS.md. AGENTS.md keeps the shared frontmatter schema.
+Read on demand. Holds the required section families per page type and example frontmatter. AGENTS.md keeps the minimal frontmatter schema, and `frontmatter.md` lists every field and its allowed values.
 
 ## Example frontmatter
 

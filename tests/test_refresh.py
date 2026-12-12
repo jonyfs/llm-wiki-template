@@ -263,6 +263,102 @@ class RefreshScriptTests(unittest.TestCase):
             result.stdout.startswith("refresh changed-only: 2 changed raw file(s), 6 page(s) to refresh\n")
         )
 
+    def snapshot(self, root: Path) -> dict[str, bytes]:
+        return {path.relative_to(root).as_posix(): path.read_bytes() for path in sorted(root.rglob("*")) if path.is_file()}
+
+    def test_check_passes_when_hashes_match(self) -> None:
+        root = self.copy_fixture("lint_valid_research")
+
+        result = self.run_refresh(root, "--check")
+
+        self.assertEqual(result.returncode, 0, msg=result.stderr)
+        self.assertTrue(result.stdout.startswith("refresh changed-only: 0 changed raw file(s)"))
+
+    def test_check_reports_drift_exits_one_and_writes_nothing(self) -> None:
+        root = self.copy_fixture("lint_valid_research")
+        raw_file = root / "raw" / "alpha.md"
+        raw_file.write_text(raw_file.read_text(encoding="utf-8") + "Edited.\n", encoding="utf-8")
+        before = self.snapshot(root)
+
+        result = self.run_refresh(root, "--check")
+
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("  changed: raw/alpha.md -> alpha-source", result.stdout)
+        self.assertIn("refresh check failed: 1 raw file(s) drifted", result.stderr)
+        self.assertEqual(self.snapshot(root), before)
+        self.assertFalse((root / ".cache").exists())
+
+        # The drift signal survives until a normal refresh records the new hash.
+        self.assertEqual(self.run_refresh(root, "--check").returncode, 1)
+        self.assertEqual(self.run_refresh(root).returncode, 0)
+        self.assertEqual(self.run_refresh(root, "--check").returncode, 0)
+
+    def test_check_counts_missing_hash_as_drift_and_dry_run_is_an_alias(self) -> None:
+        root = self.copy_fixture("refresh_valid")
+        before = self.snapshot(root)
+
+        report_result = self.run_refresh_json(root, "--dry-run")
+
+        self.assertEqual(report_result.returncode, 1)
+        report = json.loads(report_result.stdout)
+        self.assertEqual([item["source_slug"] for item in report["changed_raw_files"]], ["alpha-source", "beta-source"])
+        self.assertEqual(self.snapshot(root), before)
+
+    def test_check_with_full_rebuild_and_no_drift_exits_zero(self) -> None:
+        root = self.copy_fixture("lint_valid_research")
+
+        result = self.run_refresh(root, "--check", "--full-rebuild")
+
+        self.assertEqual(result.returncode, 0, msg=result.stderr)
+
+    def test_quiet_check_prints_nothing_and_exits_one_on_drift(self) -> None:
+        root = self.copy_fixture("refresh_valid")
+
+        result = self.run_refresh(root, "--quiet", "--check")
+
+        self.assertEqual((result.returncode, result.stdout, result.stderr), (1, "", ""))
+
+    def test_quiet_prints_nothing_on_error_and_exits_one(self) -> None:
+        root = self.copy_fixture("invalid_missing_wiki_slug")
+
+        result = self.run_refresh(root, "--quiet")
+
+        self.assertEqual((result.returncode, result.stdout, result.stderr), (1, "", ""))
+
+    def test_refresh_fails_when_sources_item_escapes_raw(self) -> None:
+        root = self.copy_fixture("lint_valid_research")
+        path = root / "wiki" / "concepts" / "key-rotation.md"
+        path.write_text(
+            path.read_text(encoding="utf-8").replace('  - "[[wireguard]]"\n', '  - "[[wireguard]]"\n  - "[[raw/../etc/passwd]]"\n'),
+            encoding="utf-8",
+        )
+
+        result = self.run_refresh(root)
+
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("`sources` item must point inside `raw/`", result.stderr)
+
+    def test_refresh_reports_non_utf8_page_without_traceback(self) -> None:
+        root = self.copy_fixture("refresh_valid")
+        path = root / "wiki" / "sources" / "alpha-source.md"
+        path.write_bytes(path.read_bytes() + b"\xff\n")
+
+        result = self.run_refresh(root)
+
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("refresh failed: wiki/sources/alpha-source.md: page is not valid UTF-8", result.stderr)
+        self.assertNotIn("Traceback", result.stderr)
+
+    def test_refresh_bootstraps_hash_on_page_with_byte_order_mark(self) -> None:
+        root = self.copy_fixture("refresh_valid")
+        path = root / "wiki" / "sources" / "alpha-source.md"
+        path.write_bytes(b"\xef\xbb\xbf" + path.read_bytes())
+
+        self.load_report(self.run_refresh_json(root))
+
+        self.assertIn("raw_sha256:", path.read_text(encoding="utf-8-sig"))
+        self.assertEqual(self.run_refresh(root, "--check").returncode, 0)
+
     def test_write_page_if_changed_is_noop_when_rendering_matches_disk(self) -> None:
         original_path = list(sys.path)
         self.addCleanup(lambda: sys.path.__setitem__(slice(None), original_path))
@@ -293,6 +389,25 @@ class RefreshScriptTests(unittest.TestCase):
         self.assertNotEqual(refresh.serialize_page(page), before)
         self.assertFalse(refresh.write_page_if_changed(page))
         self.assertEqual(path.read_text(encoding="utf-8"), before)
+
+    def test_warm_cache_write_keeps_frontmatter_order_and_matches_no_cache(self) -> None:
+        cached_root = self.copy_fixture("refresh_valid")
+        plain_root = self.copy_fixture("refresh_valid")
+        self.load_report(self.run_refresh_json(cached_root))  # records the hashes, so pages change
+        self.load_report(self.run_refresh_json(cached_root))  # caches the pages as they now are
+        self.load_report(self.run_refresh_json(plain_root, "--no-cache"))
+        for root in (cached_root, plain_root):
+            (root / "raw" / "alpha.md").write_text("Alpha raw text, revised.\n", encoding="utf-8")
+
+        self.load_report(self.run_refresh_json(cached_root))
+        self.load_report(self.run_refresh_json(plain_root, "--no-cache"))
+
+        page = "wiki/sources/alpha-source.md"
+        text = (cached_root / page).read_text(encoding="utf-8")
+        self.assertEqual(text, (plain_root / page).read_text(encoding="utf-8"))
+        keys = [line.split(":", 1)[0] for line in text.split("---\n")[1].splitlines() if not line.startswith(" ")]
+        self.assertEqual(keys[:3], ["title", "type", "source_role"])
+        self.assertLess(keys.index("raw_sha256"), keys.index("created_at"))
 
 
 if __name__ == "__main__":
