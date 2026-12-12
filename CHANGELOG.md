@@ -56,3 +56,5 @@ Entries marked **Behaviour change** affect notebooks made from the template once
 - `install-windows.ps1` exits with status 1 when it fails, after the pause. `llm-wiki.ps1`, `llm-wiki.cmd`, `install-windows.cmd` and `bootstrap.ps1` pass that result on.
 - `bootstrap.sh` adds the `llm-wiki` command for fish users, in `~/.config/fish/conf.d/llm-wiki.fish`.
 - `update-llm-wiki.sh` passes shellcheck and is now part of the shellcheck test.
+- `new-llm-wiki.sh` and `update-llm-wiki.sh` no longer pipe into `grep -q` under `pipefail`, where the result could be wrong when `grep` exits early.
+- CI runs the Python 3.9 tests on Ubuntu 24.04, because the newer Ubuntu image has no Python 3.9 build.

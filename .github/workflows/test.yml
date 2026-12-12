@@ -18,9 +18,13 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest]
         # 3.9 is the oldest supported version; 3.13 is the newest tested.
-        python: ["3.9", "3.13"]
+        # setup-python has no 3.9 build for the Ubuntu image behind ubuntu-latest, so that leg stays on 24.04.
+        include:
+          - { os: ubuntu-24.04, python: "3.9" }
+          - { os: ubuntu-latest, python: "3.13" }
+          - { os: macos-latest, python: "3.9" }
+          - { os: macos-latest, python: "3.13" }
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5

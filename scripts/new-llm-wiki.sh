@@ -39,7 +39,7 @@ command -v python3 >/dev/null || die "python3 is required"
 python3 -c 'import sys; sys.exit(0 if sys.version_info >= (3, 9) else 1)' \
   || die "Python 3.9 or newer is required, but python3 is $(python3 -c 'import platform; print(platform.python_version())' 2>/dev/null || echo unknown). Install a newer Python 3 and run this again."
 case "$name" in .|..|-*) die "use a real folder name: not . or .., and not starting with a dash" ;; esac
-if printf '%s\n' "$name" | grep -Eiq '^(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(\..*)?$'; then die "$name is a reserved Windows device name; choose another"; fi
+if grep -Eiq '^(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(\..*)?$' <<<"$name"; then die "$name is a reserved Windows device name; choose another"; fi
 if [ -e "$name" ] && [ -n "$(ls -A "$name" 2>/dev/null || true)" ]; then die "'$name' already exists and is not empty"; fi
 
 # The exact template commit the copy starts from, so scripts/update-llm-wiki.sh knows its base later.
