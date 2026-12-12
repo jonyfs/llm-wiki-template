@@ -47,9 +47,9 @@ from dataclasses import dataclass
 from email.utils import parsedate_to_datetime
 from html.parser import HTMLParser
 from pathlib import Path
-from urllib.parse import urljoin, urlsplit, urlunsplit
+from urllib.parse import quote, urljoin, urlsplit, urlunsplit
 
-from raw_manifest import build_manifest, find_duplicates
+from raw_manifest import build_manifest, find_duplicates, normalized_digest
 from web_tools import FetchResult, RateLimitError, fetch_with_retry, html_to_markdown, utc_fetch_date
 from wiki_schema import canonical_url_problem, normalize_canonical_url
 
@@ -57,6 +57,14 @@ from wiki_schema import canonical_url_problem, normalize_canonical_url
 USER_AGENT = "Mozilla/5.0 (compatible; llm-wiki-fetch/1.0)"
 DEFAULT_TIMEOUT = 30.0
 DEFAULT_MAX_BYTES = 5 * 1024 * 1024
+# Characters left as they are when the request path and query are percent-encoded ("%" keeps existing escapes).
+URL_PATH_SAFE = "/%:@!$&'()*+,;=~-._"
+URL_QUERY_SAFE = URL_PATH_SAFE + "?"
+BOM_ENCODINGS = ((b"\xef\xbb\xbf", "utf-8-sig"), (b"\xff\xfe", "utf-16"), (b"\xfe\xff", "utf-16"))
+META_SNIFF_BYTES = 4096
+META_CHARSET_RE = re.compile(rb"""<meta[^>]+charset\s*=\s*["']?\s*([A-Za-z0-9._:-]+)""", re.IGNORECASE)
+# The header block render_markdown() writes above the page text.
+SAVED_HEADER_RE = re.compile(r"\A# [^\n]*\n\nSource: [^\n]*\nFetched: \d{4}-\d{2}-\d{2}\n\n---\n\n")
 MAX_REDIRECTS = 5
 MAX_RETRY_AFTER = 60.0
 READ_CHUNK = 64 * 1024
@@ -296,7 +304,10 @@ def make_fetch(
             else:
                 connection = _PinnedHTTPConnection(host, port, addresses, timeout)
             parts = urlsplit(current)
-            target = urlunsplit(("", "", parts.path or "/", parts.query, ""))
+            # http.client sends the request line as ASCII, so percent-encode anything else.
+            target = urlunsplit(
+                ("", "", quote(parts.path or "/", safe=URL_PATH_SAFE), quote(parts.query, safe=URL_QUERY_SAFE), "")
+            )
             try:
                 connection.request(
                     "GET",
@@ -314,7 +325,7 @@ def make_fetch(
                     location = response.getheader("Location")
                     if not location:
                         raise FetchRefused(f"redirect {status} without a Location header")
-                    current = urljoin(current, location.strip())
+                    current = urljoin(current, recode_header(location).strip())
                     continue
                 if status == 429 or (status == 503 and response.getheader("Retry-After")):
                     raise RateLimitError(parse_retry_after(response.getheader("Retry-After")))
@@ -413,15 +424,59 @@ def check_segment(value: str, flag: str) -> str:
     return value
 
 
+def recode_header(value: str) -> str:
+    """http.client decodes header bytes as latin-1; servers that send raw UTF-8 need it decoded again."""
+    try:
+        return value.encode("latin-1").decode("utf-8")
+    except (UnicodeEncodeError, UnicodeDecodeError):
+        return value
+
+
+def sniff_charset(body: bytes) -> str | None:
+    """Encoding named by a byte order mark or a `<meta>` tag near the top of the document, if any."""
+    for bom, encoding in BOM_ENCODINGS:
+        if body.startswith(bom):
+            return encoding
+    match = META_CHARSET_RE.search(body[:META_SNIFF_BYTES])
+    return match.group(1).decode("ascii", errors="ignore") if match else None
+
+
 def decode_text(body: bytes, charset: str | None) -> str:
-    for encoding in (charset, "utf-8"):
+    """Decode a page with the header charset, then the one the document declares, then UTF-8.
+
+    A page that none of them decodes is refused: saving replacement characters into raw/ would make
+    damaged text the canonical source.
+    """
+    for encoding in (charset, sniff_charset(body), "utf-8"):
         if not encoding:
             continue
         try:
             return body.decode(encoding)
         except (LookupError, UnicodeDecodeError):
             continue
-    return body.decode("utf-8", errors="replace")
+    raise FetchRefused("could not decode the page as text with its declared encoding or UTF-8; try --keep-html")
+
+
+def body_duplicates(root: Path, text: str) -> list[str]:
+    """Raw markdown files saved by this script whose text, without the header block, equals `text`.
+
+    The header carries the URL and the fetch date, so the whole-file check in raw_manifest cannot see
+    the same article fetched again from another address or on another day.
+    """
+    wanted = normalized_digest(text.encode("utf-8"))
+    raw_root = root / "raw"
+    found = []
+    for path in sorted(raw_root.rglob("*.md")):
+        if not path.is_file() or path.is_symlink() or path.stat().st_size > DEFAULT_MAX_BYTES * 2:
+            continue
+        try:
+            existing = path.read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError):
+            continue
+        header = SAVED_HEADER_RE.match(existing)
+        if header and normalized_digest(existing[header.end() :].encode("utf-8")) == wanted:
+            found.append(path.relative_to(root).as_posix())
+    return found
 
 
 def render_markdown(title: str, url: str, fetched_at: str, text: str) -> str:
@@ -433,6 +488,7 @@ def render_markdown(title: str, url: str, fetched_at: str, text: str) -> str:
 class Planned:
     rel_path: str
     data: bytes
+    text: str | None = None  # the converted page text, without the header block
 
 
 def plan_output(result: RawFetchResult, args: argparse.Namespace, canonical_url: str, fetched_at: str) -> Planned:
@@ -444,8 +500,9 @@ def plan_output(result: RawFetchResult, args: argparse.Namespace, canonical_url:
         slug = check_segment(derive_slug(args.name, title, canonical_url), "slug")
         if args.keep_html:
             return Planned("/".join(["raw", *subject, slug + ".html"]), result.body)
-        markdown = render_markdown(title, canonical_url, fetched_at, html_to_markdown(html))
-        return Planned("/".join(["raw", *subject, slug + ".md"]), markdown.encode("utf-8"))
+        text = html_to_markdown(html)
+        markdown = render_markdown(title, canonical_url, fetched_at, text)
+        return Planned("/".join(["raw", *subject, slug + ".md"]), markdown.encode("utf-8"), text)
     slug = check_segment(derive_slug(args.name, "", canonical_url), "slug")
     if media in TEXT_EXTENSIONS:
         return Planned("/".join(["raw", *subject, slug + TEXT_EXTENSIONS[media]]), result.body)
@@ -535,6 +592,8 @@ def main(
             print(f"refusing to overwrite existing file: {planned.rel_path}", file=sys.stderr)
             return 1
         duplicates = find_duplicates(build_manifest(root), planned.data)
+        if not duplicates and planned.text is not None:
+            duplicates = body_duplicates(root, planned.text)
         if duplicates:
             print(f"refusing to save a duplicate of {duplicates[0]}", file=sys.stderr)
             return 1
@@ -553,6 +612,10 @@ def main(
         return 1
     except FetchRefused as exc:
         print(f"refused: {exc}; nothing saved", file=sys.stderr)
+        return 1
+    except ValueError as exc:
+        # A URL that urllib or http.client cannot represent, for example a malformed host or port.
+        print(f"refused: invalid URL ({exc}); nothing saved", file=sys.stderr)
         return 1
     except (OSError, http.client.HTTPException, ssl.SSLError) as exc:
         print(f"fetch failed: {exc.__class__.__name__}: {exc}; nothing saved", file=sys.stderr)

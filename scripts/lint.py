@@ -105,6 +105,7 @@ INDEX_PATH = "wiki/index.md"
 QUOTE_MIN_CHARS = 12
 QUOTE_EXCERPT_CHARS = 60
 FOOTNOTE_RAW_FIRST_RE = re.compile(r"^\[\^[^\]]+\]:[ \t]*\[\[([^\]]+)\]\]")
+RAW_LINK_IN_TEXT_RE = re.compile(r"\[\[(raw/[^\]|#]+)[^\]]*\]\]")
 STRAIGHT_QUOTE_RE = re.compile(r'"([^"\n]+)"')
 CURLY_QUOTE_RE = re.compile("“([^“”\n]+)”")
 QUOTE_ELLIPSIS_RE = re.compile(r"\[(?:\.\.\.|…)\]|\.\.\.|…")
@@ -708,9 +709,18 @@ def verbatim_quote_items(page) -> list[tuple[str, list[str]]]:
             continue
         if not target or not target.startswith("raw/"):
             continue
-        quotes = extract_quotes(text)
-        if quotes:
-            items.append((target, quotes))
+        # A footnote may cite more than one raw file: each quote belongs to the nearest raw link before it.
+        segments: list[tuple[str, str]] = []
+        start = 0
+        if footnote:
+            for later in RAW_LINK_IN_TEXT_RE.finditer(text):
+                segments.append((target, text[start : later.start()]))
+                target, start = later.group(1), later.end()
+        segments.append((target, text[start:]))
+        for segment_target, segment_text in segments:
+            quotes = extract_quotes(segment_text)
+            if quotes:
+                items.append((segment_target, quotes))
     return items
 
 

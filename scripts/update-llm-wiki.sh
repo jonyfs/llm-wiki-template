@@ -47,8 +47,9 @@ main() {
   command -v git >/dev/null || die "git is required"
   local root; root=$(git rev-parse --show-toplevel 2>/dev/null) || die "run this inside your notebook's git repository"
   cd "$root"
-  [ -f AGENTS.md ] && [ -d .agents/skills ] && [ -d wiki ] || die "this does not look like an LLM wiki notebook (AGENTS.md, .agents/skills/ and wiki/ are expected)"
-  if [ "$force_self" -eq 0 ] && git remote get-url origin 2>/dev/null | grep -q "jonyfs/llm-wiki-template"; then
+  if ! { [ -f AGENTS.md ] && [ -d .agents/skills ] && [ -d wiki ]; }; then die "this does not look like an LLM wiki notebook (AGENTS.md, .agents/skills/ and wiki/ are expected)"; fi
+  local origin_url; origin_url=$(git remote get-url origin 2>/dev/null || true)
+  if [ "$force_self" -eq 0 ] && [[ "$origin_url" == *jonyfs/llm-wiki-template* ]]; then
     die "this is the template repository itself, not a copy of it (use --force-self to run anyway)"
   fi
 
