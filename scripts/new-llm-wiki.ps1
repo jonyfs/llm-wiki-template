@@ -84,7 +84,7 @@ if (-not ((Test-Path 'AGENTS.md') -and (Test-Path '.agents/skills') -and (Test-P
 # the issue link to the template's security advisories, and the generator of the site's llms-full.txt with its test.
 # .agents/template-manifest marks them never, so updates do not bring them back.
 Remove-IfExists 'CITATION.cff', 'IMPROVEMENTS.md', 'CHANGELOG.md', 'docs/images', 'tests/test_readme.py',
-  '.github/ISSUE_TEMPLATE/config.yml', 'scripts/build_llms_full.py', 'tests/test_build_llms_full.py'
+  '.github/ISSUE_TEMPLATE/config.yml', '.github/FUNDING.yml', '.github/CODEOWNERS', 'scripts/build_llms_full.py', 'tests/test_build_llms_full.py'
 
 if ($TemplateRef) {
   $lock = "template=$TemplateUrl`nref=$TemplateRef`nupdated=$(Get-Date -Format yyyy-MM-dd)`n"
