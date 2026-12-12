@@ -154,7 +154,7 @@ class StarterScriptEndToEndTest(unittest.TestCase):
         template_head = subprocess.run(["git", "rev-parse", "HEAD"], cwd=self.template, capture_output=True, text=True, env=GIT_ENV, check=True).stdout.strip()
         self.assertIn(f"ref={template_head}\n", lock, "the lock records the commit the files were cloned from")
         self.assertFalse((notebook / "CHANGELOG.md").exists(), "the template's changelog is template-only")
-        for rel in (".github/ISSUE_TEMPLATE/config.yml", "tests/test_site_i18n.py", "scripts/build_llms_full.py", "tests/test_build_llms_full.py"):
+        for rel in (".github/ISSUE_TEMPLATE/config.yml", ".github/FUNDING.yml", ".github/CODEOWNERS", "tests/test_site_i18n.py", "scripts/build_llms_full.py", "tests/test_build_llms_full.py"):
             self.assertFalse((notebook / rel).exists(), f"{rel} is template-only")
         self.assertTrue((notebook / "SECURITY.md").is_file(), "community files stay, like CONTRIBUTING.md")
         self.assertTrue((notebook / "examples/populated-wiki").is_dir(), "the notebook's tests read the example notebook")
