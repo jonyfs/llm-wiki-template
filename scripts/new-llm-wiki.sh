@@ -62,7 +62,7 @@ fi
 
 cd "$name"
 # Everything below deletes files, so make sure this really is a template copy before touching anything.
-[ -f AGENTS.md ] && [ -d .agents/skills ] && [ -d wiki ] || die "this does not look like the LLM Wiki Template, stopping before any cleanup"
+if ! { [ -f AGENTS.md ] && [ -d .agents/skills ] && [ -d wiki ]; }; then die "this does not look like the LLM Wiki Template, stopping before any cleanup"; fi
 
 # Template-only files: the author's citation file, the internal improvement catalog, the template's changelog,
 # the issue link to the template's security advisories, and the generator of the site's llms-full.txt with its test.
