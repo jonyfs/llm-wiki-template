@@ -274,15 +274,18 @@ class EncodingTests(unittest.TestCase):
 
 
 class SingleQuotedScalarTests(unittest.TestCase):
-    def test_single_quoted_scalar_is_rejected_with_double_quote_hint(self) -> None:
-        with self.assertRaisesRegex(WikiSchemaError, "single-quoted scalar 'entity' is not supported; use double quotes"):
-            wiki_schema.parse_scalar("'entity'")
+    def test_single_quoted_scalar_is_parsed(self) -> None:
+        self.assertEqual(wiki_schema.parse_scalar("'entity'"), "entity")
 
-    def test_single_quoted_list_item_is_rejected_with_label(self) -> None:
+    def test_doubled_quote_inside_single_quoted_scalar_is_one_apostrophe(self) -> None:
+        self.assertEqual(wiki_schema.parse_scalar("'Ada''s notes'"), "Ada's notes")
+
+    def test_single_quoted_list_item_is_parsed(self) -> None:
         text = "---\ntitle: \"A\"\nsources:\n  - '[[raw/a.md]]'\n---\n"
 
-        with self.assertRaisesRegex(WikiSchemaError, "^wiki/concepts/a.md: single-quoted scalar"):
-            wiki_schema.parse_frontmatter_with_raw(text, "wiki/concepts/a.md")
+        parsed = wiki_schema.parse_frontmatter_with_raw(text, "wiki/concepts/a.md")
+
+        self.assertIn("[[raw/a.md]]", repr(parsed))
 
     def test_apostrophes_inside_unquoted_values_are_kept(self) -> None:
         self.assertEqual(wiki_schema.parse_scalar("Ada's notes"), "Ada's notes")

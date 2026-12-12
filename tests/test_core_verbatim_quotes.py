@@ -105,6 +105,29 @@ class VerbatimQuoteTests(unittest.TestCase):
 
         self.assertEqual(self.quote_violations(), [])
 
+    def test_quote_after_a_second_raw_link_is_checked_against_that_file(self) -> None:
+        (self.root / "raw" / "beta-notes.md").write_text("Beta notes.\n\nSessions were rotated every ninety days.\n", encoding="utf-8")
+        self.set_footnote(
+            '[^1]: [[raw/alpha.md]], first paragraph: "key rotation reduced exposure windows"; '
+            '[[raw/beta-notes.md]], notes: "Sessions were rotated every ninety days"'
+        )
+
+        self.assertEqual(self.quote_violations("--limit", "0"), [])
+
+    def test_fabricated_quote_after_a_second_raw_link_names_that_file(self) -> None:
+        (self.root / "raw" / "beta-notes.md").write_text("Beta notes.\n", encoding="utf-8")
+        self.set_footnote(
+            '[^1]: [[raw/alpha.md]], first paragraph: "key rotation reduced exposure windows"; '
+            '[[raw/beta-notes.md]], notes: "Sessions were rotated every ninety days"'
+        )
+
+        errors = self.quote_violations("--limit", "0")
+
+        self.assertEqual(
+            errors,
+            ["wiki/sources/alpha-source.md: quote not found in `raw/beta-notes.md`: Sessions were rotated every ninety days"],
+        )
+
     def test_curly_quote_that_is_fabricated_is_reported(self) -> None:
         self.set_footnote("[^1]: [[raw/alpha.md]], operators: “Rotation is expensive even when automated”")
 

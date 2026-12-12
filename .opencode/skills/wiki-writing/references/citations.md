@@ -42,7 +42,7 @@ Students who spaced their reviews recalled more after a month.[^1]
 [^1]: [[raw/2024-spacing-study.md]], results section: "recalled 21% more items after 30 days"
 ```
 
-- `scripts/lint.py` checks every double-quoted string (straight `"..."` or curly quotes) of 12 or more characters in a footnote whose first item is a `[[raw/...]]` link. The quote must occur in that raw file, or lint reports `quote not found in raw/...` as a violation. Quoted strings in `## Claims ledger` claim text are checked the same way.
+- `scripts/lint.py` checks every double-quoted string (straight `"..."` or curly quotes) of 12 or more characters in a footnote whose first item is a `[[raw/...]]` link. The quote must occur in that raw file, or lint reports `quote not found in raw/...` as a violation. When one footnote cites a second raw file, the quotes after that link are checked against the second file. Quoted strings in `## Claims ledger` claim text are checked the same way.
 - Before comparing, lint turns curly quotes and apostrophes into straight ones, collapses every whitespace run (line breaks included) into one space, and ignores trailing `, ; : . ! ?` inside the quote. Everything else must match exactly, including case.
 - An ellipsis (`...`, `…`, `[...]`, or `[…]`) splits the quote into pieces. Each piece of 12 or more characters must occur in the raw file, in order, so you can drop words from the middle of a long passage: `"spaced reviews over two weeks ... after 30 days in the follow-up"`. Do not cut a quote so that its meaning changes.
 - Only the footnote's definition line is read, not indented continuation lines. Text inside backticks is not checked.

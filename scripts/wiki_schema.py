@@ -142,7 +142,8 @@ def parse_scalar(raw: str) -> str:
     if len(value) >= 2 and value[0] == value[-1] == '"':
         return unescape_double_quoted(value[1:-1])
     if len(value) >= 2 and value[0] == value[-1] == "'":
-        raise WikiSchemaError(f"single-quoted scalar {value} is not supported; use double quotes")
+        # YAML single-quoted scalar: the only escape is a doubled quote.
+        return value[1:-1].replace("''", "'")
     return value
 
 

@@ -856,20 +856,16 @@ class LintScriptTests(unittest.TestCase):
         self.assertEqual(result.returncode, 1)
         self.assertIn("`sources` item must point inside `raw/`: [[raw/../etc/passwd]]", result.stderr)
 
-    def test_lint_reports_single_quoted_scalar_with_specific_message(self) -> None:
+    def test_lint_accepts_single_quoted_scalars(self) -> None:
         root = self.copy_fixture("lint_valid_research")
         path = root / "wiki" / "concepts" / "key-rotation.md"
         self.replace_in_file(path, 'type: "concept"', "type: 'concept'")
 
         result = self.run_lint(root, "--format", "json", "--limit", "0")
 
-        self.assertEqual(result.returncode, 1)
         violations = json.loads(result.stdout)["violations"]
-        self.assertIn(
-            "wiki/concepts/key-rotation.md: single-quoted scalar 'concept' is not supported; use double quotes",
-            violations,
-        )
-        self.assertFalse(any("`type` must be one of" in item for item in violations), msg=violations)
+        self.assertEqual(violations, [])
+        self.assertEqual(result.returncode, 0, msg=result.stderr)
 
     def test_lint_ignores_links_in_fence_that_contains_a_shorter_or_other_fence(self) -> None:
         root = self.copy_fixture("lint_valid_research")

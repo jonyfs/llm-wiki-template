@@ -3,6 +3,7 @@ from __future__ import annotations
 import contextlib
 import hashlib
 import io
+import re
 import shutil
 import subprocess
 import sys
@@ -26,6 +27,10 @@ ARTICLE = b"""<!doctype html><html><head><title>Spaced Repetition, Explained!</t
 <script>alert(1)</script></head><body><nav>Menu</nav>
 <article><h1>Spaced Repetition</h1><p>Review material at growing intervals.</p></article>
 <footer>Copyright</footer></body></html>"""
+LATIN1_PAGE = (
+    '<html><head><meta charset="iso-8859-1"><title>Rota\u00e7\u00e3o de chaves</title></head>'
+    "<body><article><p>A rota\u00e7\u00e3o reduz a exposi\u00e7\u00e3o.</p></article></body></html>"
+).encode("iso-8859-1")
 PDF = b"%PDF-1.4\n%\xe2\xe3\xcf\xd3\nbinary pdf body\n%%EOF\n"
 
 
@@ -52,6 +57,17 @@ class _Handler(BaseHTTPRequestHandler):
             self._send(200, ARTICLE, "text/html; charset=utf-8")
         elif path == "/other-article":
             self._send(200, ARTICLE.replace(b"growing", b"widening"), "text/html")
+        elif path == "/article-mirror":
+            self._send(200, ARTICLE, "text/html; charset=utf-8")
+        elif path == "/latin1":
+            self._send(200, LATIN1_PAGE, "text/html")
+        elif path == "/undecodable":
+            self._send(200, b"<html><head><title>Broken</title></head><body><p>caf\xe9 \xff\xfe</p></body></html>", "text/html")
+        elif path == "/caf%C3%A9":
+            self._send(200, b"accented path\n", "text/plain; charset=utf-8")
+        elif path == "/redirect-accented":
+            # Raw UTF-8 bytes in the header, as some servers send them.
+            self._send(302, b"", None, {"Location": "/caf\u00e9".encode("utf-8").decode("latin-1")})
         elif path == "/redirect":
             self._send(302, b"", None, {"Location": "/article"})
         elif path == "/redirect-ftp":
@@ -321,6 +337,76 @@ class FetchToRawTests(unittest.TestCase):
         self.assertEqual(result.returncode, 1)
         self.assertIn("duplicate of raw/old-copy.pdf", result.stderr)
         self.assertEqual(self.raw_files(root), ["raw/old-copy.pdf"])
+
+    def test_same_article_from_another_address_is_refused_as_duplicate(self) -> None:
+        root = self.make_root()
+        first = self.run_fetch(root, f"{self.base}/article")
+        self.assertEqual(first.returncode, 0, msg=first.stderr)
+
+        result = self.run_fetch(root, f"{self.base}/article-mirror", "--name", "copy-two")
+
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("duplicate of raw/spaced-repetition-explained.md", result.stderr)
+        self.assertEqual(self.raw_files(root), ["raw/spaced-repetition-explained.md"])
+
+    def test_same_article_with_an_older_fetch_date_is_refused_as_duplicate(self) -> None:
+        root = self.make_root()
+        first = self.run_fetch(root, f"{self.base}/article")
+        self.assertEqual(first.returncode, 0, msg=first.stderr)
+        saved = root / "raw" / "spaced-repetition-explained.md"
+        text = saved.read_text(encoding="utf-8")
+        saved.write_text(re.sub(r"Fetched: \d{4}-\d{2}-\d{2}", "Fetched: 2020-01-01", text), encoding="utf-8")
+
+        result = self.run_fetch(root, f"{self.base}/article", "--name", "copy-three")
+
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("duplicate of raw/spaced-repetition-explained.md", result.stderr)
+
+    def test_a_different_article_is_not_a_duplicate(self) -> None:
+        root = self.make_root()
+        self.assertEqual(self.run_fetch(root, f"{self.base}/article").returncode, 0)
+
+        result = self.run_fetch(root, f"{self.base}/other-article", "--name", "other")
+
+        self.assertEqual(result.returncode, 0, msg=result.stderr)
+
+    def test_charset_declared_only_in_meta_tag_is_decoded(self) -> None:
+        root = self.make_root()
+
+        result = self.run_fetch(root, f"{self.base}/latin1")
+
+        self.assertEqual(result.returncode, 0, msg=result.stderr)
+        values = self.values(result.stdout)
+        self.assertEqual(values["path"], "raw/rotacao-de-chaves.md")
+        text = (root / values["path"]).read_text(encoding="utf-8")
+        self.assertIn("A rota\u00e7\u00e3o reduz a exposi\u00e7\u00e3o.", text)
+        self.assertNotIn("\ufffd", text)
+
+    def test_page_that_cannot_be_decoded_is_refused(self) -> None:
+        root = self.make_root()
+
+        result = self.run_fetch(root, f"{self.base}/undecodable")
+
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("could not decode the page", result.stderr)
+        self.assertEqual(self.raw_files(root), [])
+
+    def test_non_ascii_path_is_percent_encoded(self) -> None:
+        root = self.make_root()
+
+        result = self.run_fetch(root, f"{self.base}/caf\u00e9", "--name", "cafe")
+
+        self.assertEqual(result.returncode, 0, msg=result.stderr)
+        self.assertNotIn("Traceback", result.stderr)
+        self.assertEqual((root / "raw" / "cafe.txt").read_text(encoding="utf-8"), "accented path\n")
+
+    def test_redirect_to_non_ascii_location_is_followed(self) -> None:
+        root = self.make_root()
+
+        result = self.run_fetch(root, f"{self.base}/redirect-accented", "--name", "cafe")
+
+        self.assertEqual(result.returncode, 0, msg=result.stderr)
+        self.assertNotIn("Traceback", result.stderr)
 
     def test_dry_run_writes_nothing(self) -> None:
         root = self.make_root()
