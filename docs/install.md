@@ -4,6 +4,14 @@ This guide creates a wiki on your computer with one installer. You do not need t
 
 Plan for a short session. The slowest part is installing git and Apple's developer tools, which only happens once.
 
+## First 5 minutes
+
+1. Install the wiki with the one command below, or with the installer for your system.
+2. Put one file you want to keep notes on, such as an article saved as text or a PDF, into the `raw/` folder of your new wiki.
+3. Open the wiki folder in your assistant and ask it to ingest that file, for example `/wiki-ingest raw/article.pdf`. When it has finished, ask one question about the file with `/wiki-query`. The answer names the wiki pages it used.
+
+On macOS and Linux the installer needs Python 3.9 or newer, and it stops with a message that names the version it found when Python is older. On Windows, Python is optional: without Python 3.9 or newer the installer skips the template's checks and still creates the wiki.
+
 ## Fastest way: one command
 
 Copy the command for your system, paste it into the program below, and press Enter. It checks for git, installs what is missing, downloads the template from GitHub and starts the installer. You do not need to download or unzip anything.
@@ -22,7 +30,7 @@ Copy the command for your system, paste it into the program below, and press Ent
 
 Answer the questions on screen. The wiki is created in your **Documents** folder.
 
-The command installs the template into `~/.llm-wiki` (on Windows, `%USERPROFILE%\.llm-wiki`) and adds an `llm-wiki` command, like SDKMAN does for Java. Open a new terminal window, then use:
+The command installs the template into `~/.llm-wiki` (on Windows, `%USERPROFILE%\.llm-wiki`) and adds an `llm-wiki` command, like SDKMAN does for Java. On macOS and Linux it adds the command for bash, zsh and fish (for fish, in `~/.config/fish/conf.d/llm-wiki.fish`). Open a new terminal window, then use:
 
 - `llm-wiki new`: create another wiki (asks for a name).
 - `llm-wiki update`: get the newest version of the template.
@@ -92,6 +100,8 @@ If you prefer to see each step with a file to double-click, use the steps below.
 
 If your assistant does not understand the slash commands, write the skill name in a sentence, for example: "Use wiki-ingest on ~/Downloads/paper.pdf."
 
+To read the wiki in Obsidian, open the wiki folder as a vault. [`obsidian.md`](obsidian.md) lists the few settings to choose once. Obsidian is optional.
+
 ## When something goes wrong
 
 | What you see | What to do |
@@ -100,8 +110,9 @@ If your assistant does not understand the slash commands, write the skill name i
 | "already exists" | A folder with that name is already in Documents. Choose another name. |
 | "use letters, numbers, dot, dash or underscore" | Remove spaces and accents from the name. Do not start it with a dash. |
 | "the template could not be downloaded" | Check your internet connection and run the installer again. |
-| "python is not installed ... checks were skipped" | The wiki still works. Python is only needed to run the template's own checks, which are optional. |
-| "a check failed" | The wiki was created. Open the folder in a terminal and run `python -m unittest discover -s tests -t .` to see which check failed. Ask your assistant for help with the output. |
+| "Python 3.9 or newer is required, but python3 is ..." (macOS and Linux) | Install a newer Python 3, for example from <https://www.python.org/downloads/> or with your package manager, then run the installer again. |
+| "Python 3.9 or newer was not found, so the template's checks were skipped" or "the template's checks need Python 3.9 or newer" (Windows) | The wiki still works. Python is only needed to run the template's own checks, which are optional. |
+| "warning: this check failed: ..." followed by "Last lines of its output:" | The wiki was created. The message names the check that failed and shows the end of its output. To see all of it, open the wiki folder in a terminal and run the command it names. Ask your assistant for help with the output. |
 | The window closes before you can read the message | Open the installer again from a terminal: on macOS and Linux run it with `bash`, on Windows open PowerShell in the `scripts` folder and run `powershell -ExecutionPolicy Bypass -File install-windows.ps1`. |
 
 ## Notes on what the installer does

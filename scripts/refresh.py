@@ -13,7 +13,10 @@ from wiki_schema import (
     WikiSchemaError,
     atomic_write_text,
     discover_pages,
+    find_dependency_cycle,
+    load_page,
     parse_frontmatter,
+    read_page_text,
     serialize_page,
     set_raw_sha256,
     validate_refresh_pages,
@@ -21,7 +24,7 @@ from wiki_schema import (
 
 
 def write_page_if_changed(page: MarkdownPage) -> bool:
-    original = page.source_text if page.source_text is not None else page.path.read_text(encoding="utf-8")
+    original = page.source_text if page.source_text is not None else read_page_text(page.path, page.rel_path)
     rendered = serialize_page(page)
     if rendered == original:
         return False
@@ -118,10 +121,18 @@ def build_report(
     }
 
 
-def run(root: Path, full_rebuild: bool, verbose: bool = False, use_cache: bool = True) -> dict[str, object]:
-    cache = ScriptCache(root, enabled=use_cache)
-    pages = discover_pages(root, cache=cache)
+def run(
+    root: Path, full_rebuild: bool, verbose: bool = False, use_cache: bool = True, check: bool = False
+) -> dict[str, object]:
+    """Plan refresh work; record new raw hashes unless `check` is set, in which case nothing is written."""
+    cache = ScriptCache(root, enabled=use_cache and not check)
+    # Planning reads only frontmatter, so unchanged pages come from the cache without their body.
+    pages = discover_pages(root, cache=cache, need_body=False)
     slug_map, raw_refs, raw_paths, dependencies, reverse_dependencies = validate_refresh_pages(pages, root)
+    # Check the whole graph, not only the pages that drifted, so a cycle fails even when nothing changed.
+    cycle = find_dependency_cycle(dependencies)
+    if cycle:
+        raise WikiSchemaError("dependency cycle detected in `sources` frontmatter: " + " -> ".join(cycle))
     reverse_sorted = {slug: sorted(deps) for slug, deps in reverse_dependencies.items()}
 
     mode = "full-rebuild" if full_rebuild else "changed-only"
@@ -142,8 +153,11 @@ def run(root: Path, full_rebuild: bool, verbose: bool = False, use_cache: bool =
             reasons.append("full_rebuild")
 
         if old_digest != new_digest:
-            set_raw_sha256(page, new_digest)
-            write_page_if_changed(page)
+            if not check:
+                # A page served from the cache has no body: write from a fresh parse of the file.
+                target = page if page.source_text is not None else load_page(page.path, root)
+                set_raw_sha256(target, new_digest)
+                write_page_if_changed(target)
             changed_files.append(
                 {
                     "raw_path": raw_refs[slug],
@@ -221,7 +235,26 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     )
     parser.add_argument("--json", action="store_true", help="Print the report as one compact JSON object.")
     parser.add_argument("--verbose", action="store_true", help="Include reasons, types, and dependencies per page.")
-    parser.add_argument("--quiet", action="store_true", help="Print nothing; set the exit status only.")
+    parser.add_argument(
+        "--check",
+        "--dry-run",
+        dest="check",
+        action="store_true",
+        help=(
+            "Write nothing (no page, no cache): print the drift report and exit 1 when any raw file no longer "
+            "matches its source page's raw_sha256, or a source page has none. Without it, refresh records "
+            "the new hashes and exits 0."
+        ),
+    )
+    parser.add_argument(
+        "--quiet",
+        action="store_true",
+        help=(
+            "Print nothing, not even errors; the exit status alone reports the result. It is the same as "
+            "without --quiet: 1 on errors, 1 on drift with --check, otherwise 0. Pages are still written "
+            "unless --check is given."
+        ),
+    )
     parser.add_argument("--summary", action="store_true", help="Print counts per reason kind instead of per-page rows.")
     parser.add_argument("--limit", type=int, default=0, help="Cap rows per listed section (0 = no cap).")
     parser.add_argument("--no-cache", action="store_true", help="Do not read or write the .cache/ digest cache.")
@@ -232,20 +265,35 @@ def main(argv: list[str]) -> int:
     args = parse_args(argv)
     root = Path(args.root).resolve()
     try:
-        report = run(root=root, full_rebuild=args.full_rebuild, verbose=args.verbose, use_cache=not args.no_cache)
+        report = run(
+            root=root,
+            full_rebuild=args.full_rebuild,
+            verbose=args.verbose,
+            use_cache=not args.no_cache,
+            check=args.check,
+        )
     except WikiSchemaError as exc:
-        print(f"refresh failed: {exc}", file=sys.stderr)
+        if not args.quiet:
+            print(f"refresh failed: {exc}", file=sys.stderr)
         return 1
 
+    drift = len(report["changed_raw_files"])
+    status = 1 if args.check and drift else 0
     if args.quiet:
-        return 0
+        return status
     if args.json:
         print(json.dumps(limit_report(report, args.limit), separators=(",", ":")))
-        return 0
-    lines = render_summary(limit_report(report, args.limit)) if args.summary else render_text(limit_report(report, args.limit), args.verbose)
-    for line in lines:
-        print(line)
-    return 0
+    else:
+        lines = render_summary(limit_report(report, args.limit)) if args.summary else render_text(limit_report(report, args.limit), args.verbose)
+        for line in lines:
+            print(line)
+    if status:
+        print(
+            f"refresh check failed: {drift} raw file(s) drifted from their recorded raw_sha256; "
+            "nothing was written. Review the changes, then run refresh without --check.",
+            file=sys.stderr,
+        )
+    return status
 
 
 if __name__ == "__main__":

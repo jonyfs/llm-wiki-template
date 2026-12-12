@@ -5,9 +5,9 @@
 __pycache__/
 .cache/
 # Generated search and manifest artifacts (rebuilt by scripts/wiki_index.py and scripts/raw_manifest.py)
-wiki/.index.*
-wiki/.graph.json*
-wiki/.manifest.json*
+**/wiki/.index.*
+**/wiki/.graph.json*
+**/wiki/.manifest.json*
 
 # gstack local state
 .gstack/

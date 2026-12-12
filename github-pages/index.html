@@ -200,6 +200,7 @@
         <p>A good answer can also be filed back into the wiki as a new page. A comparison you asked for or a connection you found should not vanish into chat history.</p>
         <p class="example">Example: you ask for a comparison of two note apps and like it, so the assistant saves it as a synthesis page. A month later you ask a follow-up and it starts from that page.</p>
         <p class="hint">In this template that is the <code>wiki-query</code> skill, or <code>wiki</code> when nothing may be written.</p>
+        <p class="hint">Besides prose and tables, it can draw a Mermaid diagram, write a Marp slide deck, or make a chart when matplotlib is installed. Those files go into an output/ folder.</p>
       </div>
     </div>
     <div class="op">
@@ -242,6 +243,7 @@
       <div id="brain" role="region" aria-label="Interactive 3D graph of wiki pages and wikilinks" data-i18n-aria="Interactive 3D graph of wiki pages and wikilinks"><p class="hint brain-loading">Loading the graph…</p></div>
     </div>
     <p class="hint">Try it. Flow sends information from the index to the newest page, which is what an ingest does. Type in the search box and press Enter to ask the wiki, which is a query. Lint rings the orphan pages and the broken links. Filters narrow the picture by type, folder, tag, links and dates, and Replay grows the wiki back in the order it was written.</p>
+    <p class="hint">To see the files behind a wiki, open <a href="https://github.com/jonyfs/llm-wiki-template/tree/main/examples/populated-wiki">the example notebook</a> in the repository. It has two raw sources and five wiki pages, and it passes the lint script.</p>
     <p class="hint">Want it on your own wiki? The plugin <a href="https://github.com/jonyfs/llm-wiki-brain">LLM Wiki Brain</a> runs inside Obsidian on your real <code>wiki/</code> folder.</p>
     <details class="graph-list"><summary>Most connected pages</summary><ul id="gList"></ul></details>
   </div>
@@ -334,11 +336,11 @@
     <h2 class="section-title">What it does for you</h2>
     <p class="section-sub">Plain files, a few scripts and instructions your assistant follows. Nothing runs in the background.</p>
     <div class="grid">
-      <div class="card"><h3>Answers you can check</h3><p>Claims in wiki pages carry a footnote that points at the raw file. When the assistant answers, it names the pages it used, so you can open them.</p></div>
-      <div class="card"><h3>Your sources stay untouched</h3><p>The assistant reads <code>raw/</code> but never edits it. Everything it writes goes into <code>wiki/</code>, and git keeps the history.</p></div>
+      <div class="card"><h3>Answers you can check</h3><p>Claims in wiki pages carry a footnote that points at the raw file, and lint checks that a quoted passage really appears in that file. When the assistant answers, it names the pages it used, so you can open them.</p></div>
+      <div class="card"><h3>Your sources stay untouched</h3><p>The assistant reads <code>raw/</code> but never edits it. Everything it writes goes into <code>wiki/</code>, and git keeps the history. On GitHub, a workflow fails any pull request that changes or deletes a file already in raw/.</p></div>
       <div class="card"><h3>A record of every change</h3><p><code>wiki/index.md</code> lists every page. <code>wiki/log.md</code> records what the assistant did and when.</p></div>
       <div class="card"><h3>Good answers get reused</h3><p>A useful answer can be saved as a synthesis page. The next similar question starts from that page instead of the raw files.</p></div>
-      <div class="card"><h3>Problems show up early</h3><p>Lint catches broken links and missing fields. Refresh tells you when a raw file changed after its page was written.</p></div>
+      <div class="card"><h3>Problems show up early</h3><p>Lint catches broken links and missing fields, and fails when a raw file no longer matches the hash its source page recorded. Refresh tells you which pages to revisit after a raw file changes.</p></div>
       <div class="card"><h3>Removing things is safe</h3><p>Removing a subject lists every mention first and waits for your yes. The raw files stay where they are.</p></div>
     </div>
   </div>
@@ -469,8 +471,8 @@
     <h2 class="section-title">Make it yours</h2>
     <p class="section-sub">The gist is deliberately abstract. Everything in it is optional, so take what helps.</p>
     <div class="grid">
-      <div class="card"><h3>Search for a big wiki</h3><p>Past a few hundred pages the index stops being enough. The gist suggests a local search engine for markdown, such as qmd. This template ships a small script, <code>scripts/wiki_search.py</code>, which <code>wiki-query</code> runs when the wiki is large.</p></div>
-      <div class="card"><h3>Clip web pages</h3><p>The gist uses the Obsidian Web Clipper, a browser extension that turns articles into markdown. Hand the clipped file to <code>wiki-ingest</code>, or give it the link. It asks before saving anything in <code>raw/</code>.</p></div>
+      <div class="card"><h3>Search for a big wiki</h3><p>Past a few hundred pages the index stops being enough. The gist suggests a local search engine for markdown, such as qmd. This template ships a small script, <code>scripts/wiki_search.py</code>, which <code>wiki-query</code> runs when the wiki is large. It searches the title and the text of each page and shows a short snippet for each match. Tools that speak the Model Context Protocol (MCP) can run the same search through <code>scripts/wiki_mcp.py</code>, a read-only server.</p></div>
+      <div class="card"><h3>Clip web pages</h3><p>The gist uses the Obsidian Web Clipper, a browser extension that turns articles into markdown. Hand the clipped file to <code>wiki-ingest</code>, or give it the link. It asks before saving anything in <code>raw/</code>, and once you agree it saves the page with <code>scripts/fetch_to_raw.py</code>.</p></div>
       <div class="card"><h3>Keep images local</h3><p>Download an article's images next to it, so the assistant can look at them without relying on links that may break. It reads the text first, then views the images it needs.</p></div>
       <div class="card"><h3>See the shape</h3><p>Obsidian's graph view shows what connects to what, which pages are hubs and which are orphans. The graph on the home page imitates it.</p></div>
       <div class="card"><h3>Slides and tables</h3><p>Marp turns markdown into slide decks, and Dataview builds tables from page frontmatter. Both are Obsidian plugins from the gist's tips. Every page here has frontmatter, so Dataview has something to read.</p></div>

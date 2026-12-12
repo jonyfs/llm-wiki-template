@@ -36,21 +36,27 @@ done
 [ -n "$name" ] || { usage; exit 2; }
 command -v git >/dev/null || die "git is required"
 command -v python3 >/dev/null || die "python3 is required"
+python3 -c 'import sys; sys.exit(0 if sys.version_info >= (3, 9) else 1)' \
+  || die "Python 3.9 or newer is required, but python3 is $(python3 -c 'import platform; print(platform.python_version())' 2>/dev/null || echo unknown). Install a newer Python 3 and run this again."
 case "$name" in .|..|-*) die "use a real folder name: not . or .., and not starting with a dash" ;; esac
 if printf '%s\n' "$name" | grep -Eiq '^(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(\..*)?$'; then die "$name is a reserved Windows device name; choose another"; fi
 if [ -e "$name" ] && [ -n "$(ls -A "$name" 2>/dev/null || true)" ]; then die "'$name' already exists and is not empty"; fi
 
 # The exact template commit the copy starts from, so scripts/update-llm-wiki.sh knows its base later.
-template_ref="$(git ls-remote "$TEMPLATE_URL" "refs/heads/$TEMPLATE_BRANCH" 2>/dev/null | cut -f1 | head -1 || true)"
-
+template_ref=""
 if [ "$use_github" -eq 1 ]; then
   command -v gh >/dev/null || die "--github needs the GitHub CLI (https://cli.github.com) and 'gh auth login'"
   case "$name" in */*) die "with --github the name must be a plain repo name, not a path" ;; esac
+  # gh copies the template into a new history, so the clone has no template commit to read. Ask the template
+  # repository for its current commit instead. A push between this call and gh's copy would make it stale.
+  template_ref="$(git ls-remote "$TEMPLATE_URL" "refs/heads/$TEMPLATE_BRANCH" 2>/dev/null | cut -f1 | head -1 || true)"
   echo "Creating $name on GitHub from $TEMPLATE_REPO ..."
   gh repo create "$name" --template "$TEMPLATE_REPO" "$visibility" --clone
 else
   echo "Cloning $TEMPLATE_URL ($TEMPLATE_BRANCH) into $name ..."
   git clone --quiet --depth 1 --branch "$TEMPLATE_BRANCH" "$TEMPLATE_URL" "$name"
+  # Read the commit from the clone itself, so it is the one the files came from.
+  template_ref="$(git -C "$name" rev-parse HEAD 2>/dev/null || true)"
   rm -rf "$name/.git"
 fi
 
@@ -58,8 +64,11 @@ cd "$name"
 # Everything below deletes files, so make sure this really is a template copy before touching anything.
 [ -f AGENTS.md ] && [ -d .agents/skills ] && [ -d wiki ] || die "this does not look like the LLM Wiki Template, stopping before any cleanup"
 
-# Template-only files: the author's citation file and the internal improvement catalog.
-rm -rf CITATION.cff IMPROVEMENTS.md docs/images tests/test_readme.py
+# Template-only files: the author's citation file, the internal improvement catalog, the template's changelog,
+# the issue link to the template's security advisories, and the generator of the site's llms-full.txt with its test.
+# .agents/template-manifest marks them never, so updates do not bring them back.
+rm -rf CITATION.cff IMPROVEMENTS.md CHANGELOG.md docs/images tests/test_readme.py \
+  .github/ISSUE_TEMPLATE/config.yml scripts/build_llms_full.py tests/test_build_llms_full.py
 
 if [ -n "$template_ref" ]; then
   printf 'template=%s\nref=%s\nupdated=%s\n' "$TEMPLATE_URL" "$template_ref" "$(date +%Y-%m-%d)" > .agents/template.lock
@@ -70,7 +79,7 @@ if [ "$keep_pages" -eq 0 ]; then
   rm -rf github-pages \
     .github/workflows/pages.yml .github/workflows/lighthouse.yml \
     PAGES_IMPROVEMENTS.md PAGES_GROWTH_200.md DISCOVERABILITY.md DESIGN_SYSTEM.md \
-    tests/test_github_pages.py
+    tests/test_github_pages.py tests/test_site_i18n.py
 fi
 
 NAME="$name" KEEP_PAGES="$keep_pages" python3 - <<'PY'
@@ -79,13 +88,11 @@ import datetime, os, re, pathlib
 today = datetime.date.today().isoformat()
 name = os.path.basename(os.environ["NAME"].rstrip("/"))
 
-# AGENTS.md: drop the rules about keeping the template's site in sync, which no longer apply.
+# AGENTS.md: drop the pointer to the template's site sync rule (in CONTRIBUTING.md), which no longer applies.
 if os.environ["KEEP_PAGES"] == "0":
     p = pathlib.Path("AGENTS.md")
     s = p.read_text(encoding="utf-8")
     s = re.sub(r"\n## GitHub Pages synchronization\n.*?(?=\n## )", "", s, flags=re.S)
-    s = s.replace(", the GitHub Pages copy in `github-pages/`,", ",")
-    s = re.sub(r" Pages with translations \(`github-pages/assets/i18n\.js`\) need the same pass in every language\.", "", s)
     p.write_text(s, encoding="utf-8")
     # The agent copies must match AGENTS.md byte for byte (the template's mirror check), so refresh them now.
     for copy in ("CLAUDE.md", ".cursorrules", ".github/copilot-instructions.md"):
@@ -129,11 +136,19 @@ if [ "$use_github" -eq 1 ]; then git push -q -u origin HEAD; fi
 
 if [ "$run_checks" -eq 1 ]; then
   echo "Running the template's checks. They run code from the template you just downloaded ..."
-  if python3 -m unittest discover -s tests -t . >/dev/null 2>&1 && python3 scripts/lint.py >/dev/null 2>&1; then
-    echo "Checks passed."
-  else
-    echo "warning: a check failed. Run 'python3 -m unittest discover -s tests -t .' and 'python3 scripts/lint.py' inside $name to see why."
-  fi
+  checks_ok=1
+  for check in "python3 -m unittest discover -s tests -t ." "python3 scripts/lint.py"; do
+    # $check is a fixed command line from the list above; word splitting is intended.
+    # shellcheck disable=SC2086
+    if ! out=$($check 2>&1); then
+      checks_ok=0
+      echo "warning: this check failed: $check"
+      echo "Last lines of its output:"
+      printf '%s\n' "$out" | tail -n 40 | sed 's/^/  /'
+      echo "Run '$check' inside $name to see the full output."
+    fi
+  done
+  if [ "$checks_ok" -eq 1 ]; then echo "Checks passed."; fi
 fi
 
 cat <<EOF

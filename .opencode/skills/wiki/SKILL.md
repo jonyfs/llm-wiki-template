@@ -19,19 +19,26 @@ This skill may only read. It must never:
 - create or update a `synthesis` page, or any other wiki page
 - update `wiki/index.md` or `wiki/log.md`
 - change anything in `raw/`, including `raw/assets/` (`AGENTS.md` "Purpose")
-- run any command or tool that writes to disk
+- run any command or tool that writes to disk, including `python3 scripts/wiki_index.py`, `wiki_search.py --rebuild`, `wiki_search.py` without `--no-write` (all three write `wiki/.index.*`), and `lint.py` without `--no-cache` (it writes `.cache/`)
+- save a table, diagram, deck, or chart to a file; give it inside the answer instead
 
-If an answer looks like it deserves to become durable wiki content, do not file it. State that recommendation to the user instead, and note that the read-write `wiki-query` skill (or an explicit ingest request) is the path for persisting it.
+If an answer looks like it deserves to become durable wiki content, do not file it. State that recommendation to the user instead, and note that the read-write `wiki-query` skill files it once the user agrees.
 
 ## Orientation
 
 Before answering a substantive question:
 
-1. Read `wiki/index.md` first.
+1. Read `wiki/index.md` first, including its `## Purpose and focus` block when present. Use the stated purpose and key questions to frame the answer and to judge what is in scope.
 2. Use any relevant learning path in `wiki/index.md` to understand the intended reading order before opening scattered pages.
 3. Scan the most relevant existing pages before inventing a new framing.
 4. Scan recent relevant entries in `wiki/log.md` when freshness, recent ingest work, or recently changed syntheses may matter.
 5. If `wiki/index.md` is not enough, run a targeted search across `wiki/` for likely slugs, synonyms, entities, concepts, and question phrases before touching `raw/`.
+
+## Search entry point
+
+When the wiki has many pages, run `python3 scripts/wiki_search.py "<terms>" --limit 5 --no-write`. Always pass `--no-write`: without it, search saves a rebuilt index when the stored one is stale. It searches titles, summaries, and page bodies, and prints one `slug [type] text` line per hit, where the text is the page summary or, when the match is in the body, a short snippet around it. When nothing matches it prints `no matches` and exits with status 1; try synonyms or broader terms before concluding the wiki lacks the topic. If it warns that the index is stale, keep going: with `--no-write` the results are computed in memory and nothing is saved. Other modes: `--type`, `--backlinks <slug>`, and `--path <from> <to>`. Falling back to `wiki/index.md` and `rg` is always valid.
+
+For recall, take the union of the pages you picked from `wiki/index.md` and the pages `wiki_search.py` returned, then read the combined set, cheapest reads first.
 
 ## Query workflow
 
@@ -97,6 +104,8 @@ Do not default to `raw/` when the wiki already contains a good answer.
 - Make uncertainty explicit if the wiki or sources are mixed, partial, or dated.
 - If the answer depends on both wiki pages and raw material, prefer inline `[[slug]]` links plus raw footnotes rather than replacing everything with raw citations.
 - Say when the answer is bounded by the current corpus, recent ingest state, or incomplete integration rather than implying broader coverage than the wiki actually has.
+- When the wiki does not cover part of the question, say so explicitly and name the part. Do not fill that gap from general knowledge as if it came from the wiki. If you add general knowledge at the user's request, label it as outside the wiki and give it no wiki citation.
+- Give tables and Mermaid diagrams inside the answer. For a slide deck, chart, or canvas file, point to `wiki-query`, which saves such files in `output/`.
 - If the answer required selective raw verification, use that to sharpen or correct the wiki-grounded answer rather than turning the whole response into a raw-source summary.
 
 ## Cheap-path answers
@@ -130,3 +139,4 @@ Answer directly and stay read-only when the question is trivial or one-off, or w
 - Flattening mixed evidence into a false certainty
 - Writing, creating, or modifying any file when a read-only answer was requested
 - Filing a durable answer back into the wiki instead of recommending it to the user
+- Filling a gap in the wiki with general knowledge without saying so

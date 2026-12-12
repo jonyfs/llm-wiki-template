@@ -1,5 +1,5 @@
 {
-  "_note": "Retrieval benchmark for the llm-wiki search layer. Questions are grounded in the lint_valid_research fixture graph (alpha-source -> wireguard -> key-rotation -> research-overview). Each item carries a `mode` (query default, backlinks, path, negative) so scoring matches the capability under test. Scoring: hit@limit (any expected slug in the returned set, or empty result for negative), mrr@limit (reciprocal rank of the first expected slug), output_bytes (sum of rendered result bytes, proxy for token cost). Research basis: Karpathy llm-wiki retrieval ops; tobi/qmd fuzzy+filter; MultiHop-RAG null queries; HotpotQA bridge/comparison; muSiQue unanswerable; GaRAGe complexity taxonomy.",
+  "_note": "Retrieval benchmark for the llm-wiki search layer. Questions are grounded in the lint_valid_research fixture graph (alpha-source -> wireguard -> key-rotation -> research-overview). Questions q11-q13 are body-only: their words appear in page bodies but not in any title or summary. Each item carries a `mode` (query default, backlinks, path, negative) so scoring matches the capability under test. Scoring: hit@limit (any expected slug in the returned set, or empty result for negative), mrr@limit (reciprocal rank of the first expected slug), output_bytes (sum of rendered result bytes, proxy for token cost). Research basis: Karpathy llm-wiki retrieval ops; tobi/qmd fuzzy+filter; MultiHop-RAG null queries; HotpotQA bridge/comparison; muSiQue unanswerable; GaRAGe complexity taxonomy.",
   "questions": [
     {
       "id": "q1",
@@ -75,6 +75,27 @@
       "to": "research-overview",
       "expected": ["alpha-source", "wireguard", "key-rotation", "research-overview"],
       "capability": "multi-hop shortest path via wikilinks"
+    },
+    {
+      "id": "q11",
+      "question": "operational drift",
+      "mode": "query",
+      "expected": ["research-overview"],
+      "capability": "body-only fact (word appears only in a section body, not title or summary)"
+    },
+    {
+      "id": "q12",
+      "question": "comparative deployment measurements",
+      "mode": "query",
+      "expected": ["alpha-source"],
+      "capability": "body-only fact (multi-token phrase in an evidence section)"
+    },
+    {
+      "id": "q13",
+      "question": "unmeasured",
+      "mode": "query",
+      "expected": ["alpha-source"],
+      "capability": "body-only fact (single word in an open-questions section)"
     }
   ]
 }

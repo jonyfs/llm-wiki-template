@@ -55,7 +55,11 @@ main() {
   if [ "$finish" -eq 1 ]; then
     [ -f "$PENDING" ] || die "nothing to finish: there is no $PENDING"
     local left; left=$(find . \( -name '*.template-new' -o -name '*.template-base' \) -not -path './.git/*' | sort)
-    if [ -n "$left" ]; then echo "Still unresolved:"; echo "$left" | sed 's/^/  /'; return 2; fi
+    if [ -n "$left" ]; then
+      echo "Still unresolved:"
+      local l; while IFS= read -r l; do printf '  %s\n' "$l"; done <<< "$left"
+      return 2
+    fi
     local pref; pref=$(sed -n 's/^ref=//p' "$PENDING" | head -1)
     write_lock "$pref"; rm -f "$PENDING"
     echo "Recorded template base ${pref:0:7} in $LOCK. Review the changes and commit them."
@@ -159,9 +163,9 @@ main() {
   echo
   echo "What changed in the template since then (commits touching skills, scripts, tests and rules):"
   if [ -n "$base" ]; then
-    tg log --no-merges --format='  %h %s' "$base..$new" -- .agents scripts tests AGENTS.md docs/migration.md | head -40
+    tg log --no-merges --format='  %h %s' "$base..$new" -- .agents scripts tests .githooks .github/workflows AGENTS.md docs/migration.md | head -40
   else
-    tg log --no-merges -n 25 --format='  %h %s' "$new" -- .agents scripts tests AGENTS.md docs/migration.md
+    tg log --no-merges -n 25 --format='  %h %s' "$new" -- .agents scripts tests .githooks .github/workflows AGENTS.md docs/migration.md
   fi
 
   local changes conflicts

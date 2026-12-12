@@ -1,0 +1,53 @@
+name: wiki-lint
+
+# Checks the wiki whenever wiki pages or raw sources change. Notebooks made from the template receive this file.
+
+on:
+  push:
+    paths:
+      - "wiki/**"
+      - "raw/**"
+  pull_request:
+    paths:
+      - "wiki/**"
+      - "raw/**"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  wiki-lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # Full history, so a pull request can be compared with its base branch below.
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.x"
+      - name: Lint the wiki
+        run: python3 scripts/lint.py
+      - name: Check that source pages match their raw files
+        run: python3 scripts/refresh.py --check
+      # raw/ is curated source material: a pull request may add files there but must not change or delete them.
+      # This compares the pull request with its base branch. `lint.py --check-raw-immutable` compares with HEAD,
+      # which in CI is the checked-out commit itself, so it cannot see the pull request's changes.
+      - name: Check that existing raw files are unchanged
+        if: github.event_name == 'pull_request'
+        env:
+          BASE_REF: ${{ github.base_ref }}
+        run: |
+          git fetch --no-tags --quiet origin "$BASE_REF"
+          changes=$(git diff --no-renames --name-status "origin/$BASE_REF...HEAD" -- raw/)
+          bad=$(printf '%s\n' "$changes" | awk -F'\t' '$1 != "" && $1 != "A"')
+          if [ -n "$bad" ]; then
+            echo "These files under raw/ were changed or deleted. Only new files may be added to raw/:"
+            printf '%s\n' "$bad"
+            exit 1
+          fi
+          echo "No existing file under raw/ was changed or deleted."

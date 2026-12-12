@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 import shutil
 import subprocess
 import sys
@@ -140,6 +141,56 @@ class InstallLlmWikiTests(unittest.TestCase):
 
         self.assertEqual(skill_file.read_text(encoding="utf-8"), "original\n")
         self.assertEqual(sorted(p.name for p in skill_file.parent.iterdir()), ["SKILL.md"])
+
+    def run_with_home(self, home: Path, *args: str) -> subprocess.CompletedProcess[str]:
+        # Keep the interpreter from writing its bytecode cache under the fake HOME (Apple's Python does).
+        env = {**os.environ, "HOME": str(home), "USERPROFILE": str(home), "PYTHONDONTWRITEBYTECODE": "1"}
+        return subprocess.run(
+            [sys.executable, str(SCRIPT_PATH), *args],
+            capture_output=True,
+            text=True,
+            check=False,
+            env=env,
+        )
+
+    def test_agent_claude_installs_into_claude_user_skills(self) -> None:
+        home = self.make_target()
+
+        result = self.run_with_home(home, "--agent", "claude", "--wiki-root", str(REPO_ROOT))
+
+        self.assertEqual(result.returncode, 0, msg=result.stderr)
+        self.assertTrue((home / ".claude" / "skills" / "llm-wiki" / "SKILL.md").is_file())
+        self.assertTrue((home / ".claude" / "skills" / "llm-wiki-ingest" / "SKILL.md").is_file())
+        self.assertFalse((home / ".config").exists(), "--agent claude must not write the OpenCode directory")
+
+    def test_default_agent_is_opencode(self) -> None:
+        home = self.make_target()
+
+        result = self.run_with_home(home, "--wiki-root", str(REPO_ROOT), "--dry-run")
+
+        self.assertEqual(result.returncode, 0, msg=result.stderr)
+        self.assertIn(str(home.resolve() / ".config" / "opencode" / "skills" / "llm-wiki"), result.stdout)
+        self.assertEqual(list(home.iterdir()), [])
+
+    def test_target_overrides_agent(self) -> None:
+        home = self.make_target()
+        target = self.make_target()
+
+        result = self.run_with_home(home, "--agent", "claude", "--target", str(target), "--wiki-root", str(REPO_ROOT))
+
+        self.assertEqual(result.returncode, 0, msg=result.stderr)
+        self.assertTrue((target / "llm-wiki" / "SKILL.md").is_file())
+        self.assertEqual(list(home.iterdir()), [])
+
+    def test_read_only_skill_gives_reading_order_and_cost_rule(self) -> None:
+        target = self.make_target()
+
+        self.run_install("--target", str(target), "--wiki-root", str(REPO_ROOT))
+
+        read_only = (target / "llm-wiki" / "SKILL.md").read_text(encoding="utf-8")
+        self.assertIn("## Reading order", read_only)
+        self.assertLess(read_only.index("Purpose and focus"), read_only.index("wiki_search.py"), "purpose block and index come first")
+        self.assertIn("Do not read the wiki for general coding questions", read_only)
 
     def test_reinstall_over_generated_skill_is_allowed(self) -> None:
         target = self.make_target()

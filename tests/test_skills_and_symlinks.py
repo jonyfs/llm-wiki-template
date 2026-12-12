@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import fnmatch
+import json
 import re
 import subprocess
 import sys
@@ -80,6 +82,38 @@ class AgentMirrorTests(unittest.TestCase):
             if len(parts) == 3 and parts[0] == "mirror"
         }
         self.assertEqual(declared, self.MIRRORS)
+
+
+class ClaudeSettingsTests(unittest.TestCase):
+    """The shared Claude Code settings ask before Claude's file tools change raw/, and the updater never overwrites a user's copy."""
+
+    SETTINGS = REPO_ROOT / ".claude" / "settings.json"
+
+    def manifest_policy(self, path: str) -> str:
+        # Same rule as scripts/update-llm-wiki.sh: the first matching line wins, and * also matches slashes.
+        for line in (REPO_ROOT / ".agents" / "template-manifest").read_text(encoding="utf-8").splitlines():
+            if not line.strip() or line.startswith("#"):
+                continue
+            policy, pattern = line.split("\t")[:2]
+            if fnmatch.fnmatchcase(path, pattern):
+                return policy
+        return "none"
+
+    def test_settings_ask_before_editing_raw(self) -> None:
+        # A notebook (it has .agents/template.lock) keeps its own settings file: the updater copies it only when missing.
+        if (REPO_ROOT / ".agents" / "template.lock").exists() or not self.SETTINGS.is_file():
+            self.skipTest("notebook-owned .claude/settings.json; only the template's copy is checked")
+        settings = json.loads(self.SETTINGS.read_text(encoding="utf-8"))
+        permissions = settings["permissions"]
+        self.assertIn("Edit(/raw/**)", permissions["ask"])
+        # Claude Code accepts Write(path) rules but never matches them; Edit(path) covers Write.
+        rules = [rule for kind in ("allow", "ask", "deny") for rule in permissions.get(kind, [])]
+        self.assertFalse([rule for rule in rules if rule.startswith("Write(")], "use Edit(path); Write(path) rules never match")
+        self.assertNotIn("Edit(/raw/**)", permissions.get("deny", []), "adding a source on request must stay possible")
+
+    def test_settings_are_copied_once_and_never_mirrored(self) -> None:
+        self.assertEqual(self.manifest_policy(".claude/settings.json"), "once")
+        self.assertNotIn(".claude/settings.json", AgentMirrorTests.MIRRORS)
 
 
 if __name__ == "__main__":

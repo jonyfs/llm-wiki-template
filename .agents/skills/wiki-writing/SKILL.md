@@ -101,10 +101,15 @@ Express uncertainty honestly:
 - Optional recall checks should stay inline inside an existing required section. Do not add `## Recall prompts`, `### Recall`, or any other non-schema heading unless the user asks.
 - Writing sequence per page type: `references/page-type-guidance.md`.
 - Follow `AGENTS.md` for repo-wide Markdown rules and `references/body-templates.md` for required section families.
+- After drafting, run the `humanizer` pass (`.agents/skills/humanizer/`) and keep facts, links, code, and frontmatter unchanged.
 
 ## Citations
 
-Inline wiki links and raw footnotes follow the core rules in AGENTS.md. Footnote behavior is in references/citations.md.
+Inline wiki links and raw footnotes follow the core rules in AGENTS.md. Footnote behavior is in `references/citations.md`. For numerical, dated, disputed, or surprising claims, add a short verbatim quote to the raw footnote; `scripts/lint.py` checks that the quote occurs in the raw file. Frontmatter fields and their allowed values are in `references/frontmatter.md`.
+
+## Editing existing pages
+
+The human may edit pages too. Before rewriting a paragraph that already exists, check `git log -p -- <page>` and `git diff -- <page>` for edits that are not yours, and keep them: build on their wording instead of replacing it. When a human edit conflicts with a source, keep both and say so on the page rather than silently reverting it.
 
 ## Anti-patterns
 

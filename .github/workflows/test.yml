@@ -7,13 +7,39 @@ on:
 permissions:
   contents: read
 
+# A newer push to the same branch or pull request cancels the run that is still going.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   unit-tests:
-    runs-on: ubuntu-latest
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+        # 3.9 is the oldest supported version; 3.13 is the newest tested.
+        python: ["3.9", "3.13"]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
-          python-version: "3.11"
+          python-version: ${{ matrix.python }}
+      # The installer tests require shellcheck when CI is set. Ubuntu runners include it; macOS runners may not.
+      - name: Install shellcheck on macOS
+        if: runner.os == 'macOS'
+        run: command -v shellcheck || brew install shellcheck
       - name: Run unit tests
         run: python3 -m unittest discover -s tests -t .
+      - name: Lint the wiki
+        run: python3 scripts/lint.py
+      - name: Check that source pages match their raw files
+        run: python3 scripts/refresh.py --check
+      - name: Check that the agent copies match their sources
+        run: python3 scripts/sync_agent_files.py --check
+      # The template's site serves github-pages/llms-full.txt, built by this script. Notebooks do not have the script,
+      # so the step is skipped there.
+      - name: Check that github-pages/llms-full.txt is up to date
+        if: hashFiles('scripts/build_llms_full.py') != ''
+        run: python3 scripts/build_llms_full.py --check
