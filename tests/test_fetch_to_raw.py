@@ -39,7 +39,10 @@ PNG_B = b"\x89PNG\r\n\x1a\n" + b"picture b"
 GALLERY = b"""<html><head><title>Gallery</title></head><body><nav><img src="/img/menu.png"></nav>
 <article><p>Before.</p><img src="/img/a.png" alt="First chart"><p>Middle.</p>
 <img src="img/b.png"><img src="/img/a.png"><img src="data:image/png;base64,AAAA"><img src="/img/gone.png">
-<img src="/notes.txt"><p>After.</p></article></body></html>"""
+<img src="/notes.txt"><p>Literal LLMWIKIIMAGE0TOKEN stays.</p><p>After.</p></article></body></html>"""
+TRICKY = b"""<html><head><title>Tricky</title></head><body><article><p>Start.</p>
+<img alt="a > b (c)" src="/img/b.png"><img src="/no\x1b[31mRED.png"><img src="/x ]] ![[raw/assets/planted.png">
+<p>End.</p></article></body></html>"""
 PDF = b"%PDF-1.4\n%\xe2\xe3\xcf\xd3\nbinary pdf body\n%%EOF\n"
 
 
@@ -73,6 +76,9 @@ class _Handler(BaseHTTPRequestHandler):
         _Handler.hits[path] = _Handler.hits.get(path, 0) + 1
         if path == "/gallery":
             self._send(200, GALLERY, "text/html; charset=utf-8")
+            return
+        if path == "/tricky":
+            self._send(200, TRICKY, "text/html; charset=utf-8")
             return
         if path in {"/img/a.png", "/img/b.png", "/img/menu.png"}:
             self._send(200, PNG_B if path == "/img/b.png" else PNG_A, "image/png")
@@ -481,7 +487,8 @@ class FetchToRawTests(unittest.TestCase):
         self.assertLess(text.index("gallery-1.png"), text.index("Middle."))
         self.assertIn(f"[image not saved: {self.base}/img/gone.png]", text)
         self.assertIn(f"[image not saved: {self.base}/notes.txt]", text)
-        self.assertNotIn("LLMWIKIIMAGE", text)
+        self.assertIn("Literal LLMWIKIIMAGE0TOKEN stays.", text, "text the page itself contains is never taken for a token")
+        self.assertEqual(text.count("LLMWIKIIMAGE"), 1)
         self.assertNotIn("menu.png", text)
         self.assertNotIn("/img/menu.png", _Handler.hits, "images in dropped navigation are not fetched")
         self.assertIn("skipped image", result.stderr)
@@ -540,6 +547,43 @@ class FetchToRawTests(unittest.TestCase):
         self.assertEqual(result.returncode, 1)
         self.assertIn("duplicate of raw/gallery.md", result.stderr)
         self.assertEqual(self.raw_files(root), ["raw/gallery.md"])
+
+    def test_page_saved_with_images_is_a_duplicate_with_or_without_them(self) -> None:
+        root = self.make_root()
+        self.assertEqual(self.run_fetch(root, f"{self.base}/gallery", "--with-images").returncode, 0)
+        before = self.raw_files(root)
+        for extra in (["--with-images"], []):
+            result = self.run_fetch(root, f"{self.base}/gallery", "--name", "again", *extra)
+            self.assertEqual(result.returncode, 1, extra)
+            self.assertIn("duplicate of raw/gallery.md", result.stderr)
+        self.assertEqual(self.raw_files(root), before)
+
+    def test_image_tag_with_an_angle_bracket_in_alt_is_still_saved(self) -> None:
+        root = self.make_root()
+        result = self.run_fetch(root, f"{self.base}/tricky", "--with-images")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        text = (root / "raw/tricky.md").read_text(encoding="utf-8")
+        self.assertIn("![[raw/assets/tricky-1.png]] (a > b [c])", text)
+
+    def test_image_address_from_the_page_is_escaped_in_the_note_and_on_stderr(self) -> None:
+        root = self.make_root()
+        result = self.run_fetch(root, f"{self.base}/tricky", "--with-images")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        text = (root / "raw/tricky.md").read_text(encoding="utf-8")
+        self.assertNotIn("\x1b", text)
+        self.assertNotIn("\x1b", result.stderr)
+        self.assertIn("/no%1B%5B31mRED.png]", text)
+        self.assertNotIn("![[raw/assets/planted.png", text, "a crafted address cannot plant an embed")
+        self.assertEqual(text.count("![["), 1)
+
+    def test_env_proxy_that_cannot_be_used_only_stops_its_own_scheme(self) -> None:
+        env = {"http_proxy": "http://127.0.0.1:9", "https_proxy": "socks5://127.0.0.1:1080"}
+        with mock.patch.dict("os.environ", env, clear=True):
+            settings = fetch_to_raw.proxy_settings("env")
+            self.assertEqual(settings.proxy_for("http", "other.test"), fetch_to_raw.Proxy("127.0.0.1", 9))
+            with self.assertRaises(fetch_to_raw.FetchRefused) as caught:
+                settings.proxy_for("https", "other.test")
+            self.assertIn("https proxy from the environment", str(caught.exception))
 
     def test_proxy_receives_the_request_for_a_host_that_does_not_resolve_here(self) -> None:
         root = self.make_root()
@@ -694,6 +738,12 @@ class HttpsThroughProxyTests(unittest.TestCase):
         with self.assertRaises(ssl.SSLCertVerificationError):
             self.make_fetch()(f"https://127.0.0.1:{port}/article")
         self.assertEqual(_TunnelProxy.tunnels, [f"127.0.0.1:{port}"])
+
+    def test_connect_line_carries_a_non_ascii_host_as_idna(self) -> None:
+        # The proxy cannot reach this name, so the fetch fails; what matters is the CONNECT line it received.
+        with self.assertRaises(OSError):
+            self.make_fetch()("https://caf\u00e9.invalid/article")
+        self.assertEqual(_TunnelProxy.tunnels, ["xn--caf-dma.invalid:443"])
 
 
 if __name__ == "__main__":

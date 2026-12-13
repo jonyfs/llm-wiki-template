@@ -16,6 +16,10 @@ Entries marked **Behaviour change** affect notebooks made from the template once
 
 - `benchmark.py` reported lint violations on Windows because the raw files it generates were written with Windows line endings and no longer matched their hashes.
 - `install_llm_wiki.py` wrote the generated skills with Windows line endings on Windows.
+- `fetch_to_raw.py --with-images` refused nothing when the same page was saved a second time; the duplicate check now ignores the image embeds, so a copy with images matches one without.
+- `fetch_to_raw.py --with-images` could rewrite text of the page that looked like its internal image marker. The marker is now random on each run.
+- `fetch_to_raw.py --with-images` dropped an image whose tag had a `>` inside an attribute, and wrote image addresses from the page into the saved file and the terminal without escaping them.
+- `fetch_to_raw.py --proxy` failed on https addresses with accented host names on Python 3.9. `--proxy env` no longer refuses an http fetch because the https proxy setting is one it cannot use.
 
 ## [1.1.0] - 2026-12-13
 

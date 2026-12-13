@@ -70,6 +70,17 @@ jobs:
           [void][System.Management.Automation.Language.Parser]::ParseFile("$env:GITHUB_WORKSPACE\scripts\install-windows.ps1", [ref]$tokens, [ref]$errs)
           if ($errs.Count -gt 0) { $errs | ForEach-Object { Write-Error $_.Message }; exit 1 }
 
+      # The notebook was made from this same commit, so the template needs a newer commit for the update to have
+      # something to report.
+      - name: Give the template copy a newer commit
+        run: |
+          $tpl = Join-Path $env:RUNNER_TEMP 'tpl'
+          Add-Content -LiteralPath (Join-Path $tpl 'scripts\lint.py') -Value '# changed by the Windows update check'
+          Push-Location $tpl
+          git commit -q -am 'template change'
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          Pop-Location
+
       - name: Run the update wrapper on the notebook (dry run)
         run: |
           $nb = Join-Path $env:RUNNER_TEMP 'work\ci-wiki'
@@ -77,15 +88,32 @@ jobs:
           $code = $LASTEXITCODE
           Write-Host $out
           if ($code -ne 0) { Write-Error "update wrapper exited with $code"; exit 1 }
+          if ($out -notmatch 'scripts/lint\.py') { Write-Error 'the dry run did not report the changed template file'; exit 1 }
           Set-Location -LiteralPath $nb
           $dirty = @(git status --porcelain)
           if ($dirty.Count -ne 0) { Write-Error "a dry run changed files: $($dirty -join ', ')"; exit 1 }
 
+      - name: Apply the update with the wrapper
+        run: |
+          $nb = Join-Path $env:RUNNER_TEMP 'work\ci-wiki'
+          $out = & powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $nb 'scripts\update-llm-wiki.ps1') --apply 2>&1 | Out-String
+          $code = $LASTEXITCODE
+          Write-Host $out
+          if ($code -ne 0) { Write-Error "update wrapper --apply exited with $code"; exit 1 }
+          $lint = Get-Content -Raw -LiteralPath (Join-Path $nb 'scripts\lint.py')
+          if ($lint -notmatch 'changed by the Windows update check') { Write-Error 'the template change did not reach the notebook'; exit 1 }
+
+      # llm-wiki.cmd is what the PATH resolves to on Windows; it starts llm-wiki.ps1.
       - name: Run the llm-wiki command
         run: |
-          $out = & powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$env:GITHUB_WORKSPACE\scripts\llm-wiki.ps1" help 2>&1 | Out-String
-          if ($LASTEXITCODE -ne 0) { Write-Error "llm-wiki help exited with $LASTEXITCODE"; exit 1 }
+          $out = & cmd.exe /c "$env:GITHUB_WORKSPACE\scripts\llm-wiki.cmd" help 2>&1 | Out-String
+          $code = $LASTEXITCODE
           Write-Host $out
+          if ($code -ne 0) { Write-Error "llm-wiki help exited with $code"; exit 1 }
+          if ($out -notmatch 'Usage: llm-wiki') { Write-Error 'llm-wiki help did not print its usage'; exit 1 }
+          $where = & cmd.exe /c "$env:GITHUB_WORKSPACE\scripts\llm-wiki.cmd" where 2>&1 | Out-String
+          if ($LASTEXITCODE -ne 0) { Write-Error "llm-wiki where exited with $LASTEXITCODE"; exit 1 }
+          Write-Host $where
 
   # The Python helpers are meant to work on Windows too. The shell-script tests are left to the other workflows.
   windows-python:

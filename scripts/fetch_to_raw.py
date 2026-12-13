@@ -50,6 +50,7 @@ import hashlib
 import http.client
 import ipaddress
 import re
+import secrets
 import socket
 import ssl
 import sys
@@ -81,10 +82,12 @@ META_CHARSET_RE = re.compile(rb"""<meta[^>]+charset\s*=\s*["']?\s*([A-Za-z0-9._:
 SAVED_HEADER_RE = re.compile(r"\A# [^\n]*\n\nSource: [^\n]*\nFetched: \d{4}-\d{2}-\d{2}\n\n---\n\n")
 MAX_REDIRECTS = 5
 DEFAULT_MAX_IMAGES = 20
-IMG_TAG_RE = re.compile(r"<img\b[^>]*>", re.IGNORECASE)
-# Stands where an image was while the page is converted to text; swapped for an embed or a note afterwards.
-IMAGE_TOKEN = "LLMWIKIIMAGE{}TOKEN"
-IMAGE_TOKEN_RE = re.compile(r"LLMWIKIIMAGE(\d+)TOKEN")
+# A ">" inside a quoted attribute value does not end the tag.
+IMG_TAG_RE = re.compile(r"""<img\b(?:[^>"']|"[^"]*"|'[^']*')*>""", re.IGNORECASE)
+# What this script writes where an image stood; left out when two saved pages are compared.
+IMAGE_MARK_RE = re.compile(r"!\[\[raw/assets/[^\]\n]*\]\](?: \([^)\n]*\))?|\[image not saved: [^\]\n]*\]")
+# Characters shown as they are when an image address is printed or written into a note.
+URL_SHOWN_SAFE = "/%:@!$&'()*+,;=~-._?#"
 MAX_RETRY_AFTER = 60.0
 READ_CHUNK = 64 * 1024
 SLUG_MAX_CHARS = 80
@@ -224,13 +227,15 @@ class Proxy:
 class ProxySettings:
     """The proxy to use for each URL scheme, and whether NO_PROXY style exceptions apply."""
 
-    by_scheme: dict[str, Proxy]
+    by_scheme: dict[str, Proxy | FetchRefused]  # a refusal is raised only when that scheme is used
     honour_bypass: bool = False
 
     def proxy_for(self, scheme: str, host: str) -> Proxy | None:
         proxy = self.by_scheme.get(scheme)
         if proxy is None:
             return None
+        if isinstance(proxy, FetchRefused):
+            raise proxy
         if self.honour_bypass:
             try:
                 if urllib.request.proxy_bypass(host):
@@ -266,18 +271,35 @@ def proxy_settings(value: str | None) -> ProxySettings | None:
         return None
     if value == "env":
         found = urllib.request.getproxies()
-        by_scheme = {scheme: parse_proxy_url(found[scheme]) for scheme in ("http", "https") if found.get(scheme)}
+        by_scheme: dict[str, Proxy | FetchRefused] = {}
+        for scheme in ("http", "https"):
+            address = found.get(scheme)
+            if not address:
+                continue
+            if sys.platform == "win32" and address.lower().startswith("https://"):
+                # Some Python versions report a registry proxy "host:port" as "https://host:port" for https.
+                address = "http://" + address[len("https://") :]
+            try:
+                by_scheme[scheme] = parse_proxy_url(address)
+            except FetchRefused as exc:
+                by_scheme[scheme] = FetchRefused(f"the {scheme} proxy from the environment cannot be used: {exc}")
         return ProxySettings(by_scheme, honour_bypass=True)
     proxy = parse_proxy_url(value)
     return ProxySettings({"http": proxy, "https": proxy})
 
 
-def ascii_netloc(host: str, port: int, scheme: str) -> str:
-    """host[:port] for an absolute request line; IDNA for non-ASCII names, brackets for IPv6."""
+def ascii_host(host: str) -> str:
+    """The host as ASCII: IDNA for a non-ASCII name."""
     try:
         host.encode("ascii")
     except UnicodeEncodeError:
         host = host.encode("idna").decode("ascii")
+    return host
+
+
+def ascii_netloc(host: str, port: int, scheme: str) -> str:
+    """host[:port] for an absolute request line; IDNA for non-ASCII names, brackets for IPv6."""
+    host = ascii_host(host)
     if ":" in host:
         host = f"[{host}]"
     return host if port == (443 if scheme == "https" else 80) else f"{host}:{port}"
@@ -419,7 +441,8 @@ def make_fetch(
                     pick_addresses(host, port, allow_private, lambda _host, _port: local)
                 if scheme == "https":
                     connection = http.client.HTTPSConnection(proxy.host, proxy.port, timeout=timeout, context=tls_context)
-                    connection.set_tunnel(host, port, headers=proxy.headers())
+                    # http.client on Python 3.9 sends the CONNECT line as ASCII.
+                    connection.set_tunnel(ascii_host(host), port, headers=proxy.headers())
                 else:
                     connection = http.client.HTTPConnection(proxy.host, proxy.port, timeout=timeout)
                     target = f"http://{ascii_netloc(host, port, scheme)}{target}"
@@ -580,7 +603,11 @@ def body_duplicates(root: Path, text: str) -> list[str]:
     The header carries the URL and the fetch date, so the whole-file check in raw_manifest cannot see
     the same article fetched again from another address or on another day.
     """
-    wanted = normalized_digest(text.encode("utf-8"))
+    def key(body: str) -> str:
+        # Embeds and notes from --with-images are left out, so a copy saved with images matches one saved without.
+        return normalized_digest(IMAGE_MARK_RE.sub(" ", body).encode("utf-8"))
+
+    wanted = key(text)
     raw_root = root / "raw"
     found = []
     for path in sorted(raw_root.rglob("*.md")):
@@ -591,7 +618,7 @@ def body_duplicates(root: Path, text: str) -> list[str]:
         except (OSError, UnicodeDecodeError):
             continue
         header = SAVED_HEADER_RE.match(existing)
-        if header and normalized_digest(existing[header.end() :].encode("utf-8")) == wanted:
+        if header and key(existing[header.end() :]) == wanted:
             found.append(path.relative_to(root).as_posix())
     return found
 
@@ -629,8 +656,15 @@ def image_source(tag: str, base_url: str) -> tuple[str, str] | None:
     return None
 
 
-def mark_images(html: str, base_url: str) -> tuple[str, list[tuple[str, str]]]:
-    """Replace each <img> with a text token. Return the HTML and the (url, alt) each token number stands for."""
+def image_token_re(nonce: str) -> "re.Pattern[str]":
+    return re.compile(rf"LLMWIKIIMAGE{nonce}N(\d+)TOKEN")
+
+
+def mark_images(html: str, base_url: str, nonce: str) -> tuple[str, list[tuple[str, str]]]:
+    """Replace each <img> with a text token. Return the HTML and the (url, alt) each token number stands for.
+
+    `nonce` is random per run, so text the page itself contains can never be taken for a token.
+    """
     images: list[tuple[str, str]] = []
     numbers: dict[str, int] = {}
 
@@ -642,7 +676,7 @@ def mark_images(html: str, base_url: str) -> tuple[str, list[tuple[str, str]]]:
         if url not in numbers:
             numbers[url] = len(images)
             images.append((url, alt))
-        return f" {IMAGE_TOKEN.format(numbers[url])} "
+        return f" LLMWIKIIMAGE{nonce}N{numbers[url]}TOKEN "
 
     return IMG_TAG_RE.sub(replace, html), images
 
@@ -660,6 +694,7 @@ class Planned:
     title: str = ""
     marked_text: str | None = None  # with --with-images: the page text with a token where each image stood
     images: tuple[tuple[str, str], ...] = ()  # (url, alt) by token number
+    nonce: str = ""  # the random part of this run's image tokens
 
 
 def plan_output(result: RawFetchResult, args: argparse.Namespace, canonical_url: str, fetched_at: str) -> Planned:
@@ -675,10 +710,11 @@ def plan_output(result: RawFetchResult, args: argparse.Namespace, canonical_url:
         markdown = render_markdown(title, canonical_url, fetched_at, text)
         rel_path = "/".join(["raw", *subject, slug + ".md"])
         if args.with_images:
-            marked_html, images = mark_images(html, result.final_url or canonical_url)
+            nonce = secrets.token_hex(8)
+            marked_html, images = mark_images(html, result.final_url or canonical_url, nonce)
             if images:
                 marked_text = html_to_markdown(marked_html)
-                return Planned(rel_path, markdown.encode("utf-8"), text, title, marked_text, tuple(images))
+                return Planned(rel_path, markdown.encode("utf-8"), text, title, marked_text, tuple(images), nonce)
         return Planned(rel_path, markdown.encode("utf-8"), text)
     slug = check_segment(derive_slug(args.name, "", canonical_url), "slug")
     if media in TEXT_EXTENSIONS:
@@ -716,14 +752,17 @@ def save_images(
     replacements: dict[int, str] = {}
     counter = 0
     attempted = 0
-    for match in IMAGE_TOKEN_RE.finditer(planned.marked_text):
+    token_re = image_token_re(planned.nonce)
+    for match in token_re.finditer(planned.marked_text):
         number = int(match.group(1))
         if number in replacements or number >= len(planned.images):
             continue
         url, alt = planned.images[number]
-        note = f"[image not saved: {url}]"
+        # The address comes from the page: percent-encode it before it reaches the terminal or the saved file.
+        shown = quote(url, safe=URL_SHOWN_SAFE)
+        note = f"[image not saved: {shown}]"
         if attempted >= args.max_images:
-            print(f"skipped image {url}: over the --max-images limit of {args.max_images}", file=sys.stderr)
+            print(f"skipped image {shown}: over the --max-images limit of {args.max_images}", file=sys.stderr)
             replacements[number] = note
             continue
         attempted += 1
@@ -734,7 +773,7 @@ def save_images(
                 kind = result.content_type if isinstance(result, RawFetchResult) else "text"
                 raise FetchRefused(f"not an image ({kind or 'no Content-Type'})")
         except IMAGE_FETCH_ERRORS as exc:
-            print(f"skipped image {url}: {exc}", file=sys.stderr)
+            print(f"skipped image {shown}: {clean_line(str(exc))}", file=sys.stderr)
             replacements[number] = note
             continue
         digest = hashlib.sha256(result.body).hexdigest()
@@ -750,12 +789,13 @@ def save_images(
                     break
             new_files.append((rel_path, result.body))
         by_digest[digest] = rel_path
+        alt = alt.replace("(", "[").replace(")", "]")
         replacements[number] = f"![[{rel_path}]]" + (f" ({alt})" if alt else "")
 
     def swap(match: re.Match[str]) -> str:
         return replacements.get(int(match.group(1)), "")
 
-    return IMAGE_TOKEN_RE.sub(swap, planned.marked_text), new_files
+    return token_re.sub(swap, planned.marked_text), new_files
 
 
 def write_new_file(root: Path, rel_path: str, data: bytes) -> Path:
