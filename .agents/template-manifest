@@ -13,6 +13,8 @@ never	CHANGELOG.md
 never	github-pages/*
 never	docs/images/*
 never	.github/ISSUE_TEMPLATE/config.yml
+never	.github/FUNDING.yml
+never	.github/CODEOWNERS
 never	tests/test_github_pages.py
 never	tests/test_site_i18n.py
 never	tests/test_readme.py
