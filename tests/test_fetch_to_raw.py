@@ -31,11 +31,22 @@ LATIN1_PAGE = (
     '<html><head><meta charset="iso-8859-1"><title>Rota\u00e7\u00e3o de chaves</title></head>'
     "<body><article><p>A rota\u00e7\u00e3o reduz a exposi\u00e7\u00e3o.</p></article></body></html>"
 ).encode("iso-8859-1")
+PNG_A = b"\x89PNG\r\n\x1a\n" + b"picture a"
+PNG_B = b"\x89PNG\r\n\x1a\n" + b"picture b"
+GALLERY = b"""<html><head><title>Gallery</title></head><body><nav><img src="/img/menu.png"></nav>
+<article><p>Before.</p><img src="/img/a.png" alt="First chart"><p>Middle.</p>
+<img src="img/b.png"><img src="/img/a.png"><img src="data:image/png;base64,AAAA"><img src="/img/gone.png">
+<img src="/notes.txt"><p>After.</p></article></body></html>"""
 PDF = b"%PDF-1.4\n%\xe2\xe3\xcf\xd3\nbinary pdf body\n%%EOF\n"
 
 
 class _Handler(BaseHTTPRequestHandler):
     hits: dict[str, int] = {}
+    proxied: list[tuple[str, str | None]] = []
+
+    def do_CONNECT(self) -> None:  # noqa: N802 - http.server naming
+        _Handler.proxied.append(("CONNECT " + self.path, self.headers.get("Proxy-Authorization")))
+        self._send(403, b"", None)
 
     def log_message(self, format: str, *args: object) -> None:  # noqa: A002 - silence the server
         pass
@@ -52,7 +63,17 @@ class _Handler(BaseHTTPRequestHandler):
 
     def do_GET(self) -> None:  # noqa: N802 - http.server naming
         path = self.path.split("?", 1)[0]
+        if path.startswith("http://"):
+            # Absolute request line: this server is being used as a proxy.
+            _Handler.proxied.append((path, self.headers.get("Proxy-Authorization")))
+            path = "/" + path.split("/", 3)[3]
         _Handler.hits[path] = _Handler.hits.get(path, 0) + 1
+        if path == "/gallery":
+            self._send(200, GALLERY, "text/html; charset=utf-8")
+            return
+        if path in {"/img/a.png", "/img/b.png", "/img/menu.png"}:
+            self._send(200, PNG_B if path == "/img/b.png" else PNG_A, "image/png")
+            return
         if path == "/article":
             self._send(200, ARTICLE, "text/html; charset=utf-8")
         elif path == "/other-article":
@@ -122,6 +143,7 @@ class FetchToRawTests(unittest.TestCase):
 
     def setUp(self) -> None:
         _Handler.hits = {}
+        _Handler.proxied = []
 
     def make_root(self) -> Path:
         root = Path(tempfile.mkdtemp(prefix="fetch-raw-"))
@@ -437,6 +459,132 @@ class FetchToRawTests(unittest.TestCase):
 
     def test_untrusted_title_becomes_one_clean_line(self) -> None:
         self.assertEqual(fetch_to_raw.html_title("<title>Evil\n# Heading\x00\x1b[31m</title>"), "Evil # Heading [31m")
+
+    def test_with_images_saves_them_under_assets_and_embeds_them(self) -> None:
+        root = self.make_root()
+        result = self.run_fetch(root, f"{self.base}/gallery", "--with-images", "--subject", "charts")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(
+            self.raw_files(root),
+            ["raw/assets/charts/gallery-1.png", "raw/assets/charts/gallery-2.png", "raw/charts/gallery.md"],
+        )
+        self.assertEqual((root / "raw/assets/charts/gallery-1.png").read_bytes(), PNG_A)
+        self.assertEqual((root / "raw/assets/charts/gallery-2.png").read_bytes(), PNG_B)
+        text = (root / "raw/charts/gallery.md").read_text(encoding="utf-8")
+        self.assertIn("![[raw/assets/charts/gallery-1.png]] (First chart)", text)
+        self.assertIn("![[raw/assets/charts/gallery-2.png]]", text)
+        self.assertEqual(text.count("![[raw/assets/charts/gallery-1.png]]"), 2, "the repeated image is embedded twice, saved once")
+        self.assertLess(text.index("Before."), text.index("gallery-1.png"))
+        self.assertLess(text.index("gallery-1.png"), text.index("Middle."))
+        self.assertIn(f"[image not saved: {self.base}/img/gone.png]", text)
+        self.assertIn(f"[image not saved: {self.base}/notes.txt]", text)
+        self.assertNotIn("LLMWIKIIMAGE", text)
+        self.assertNotIn("menu.png", text)
+        self.assertNotIn("/img/menu.png", _Handler.hits, "images in dropped navigation are not fetched")
+        self.assertIn("skipped image", result.stderr)
+        self.assertIn("not an image (text/plain)", result.stderr)
+        values = self.values(result.stdout)
+        self.assertEqual(values["raw_sha256"], hashlib.sha256((root / "raw/charts/gallery.md").read_bytes()).hexdigest())
+        self.assertEqual(result.stdout.count("image: raw/assets/charts/gallery-"), 2)
+
+    def test_without_the_flag_no_image_is_fetched(self) -> None:
+        root = self.make_root()
+        result = self.run_fetch(root, f"{self.base}/gallery")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.raw_files(root), ["raw/gallery.md"])
+        self.assertNotIn("/img/a.png", _Handler.hits)
+
+    def test_with_images_reuses_an_image_already_in_assets(self) -> None:
+        root = self.make_root()
+        (root / "raw/assets").mkdir()
+        (root / "raw/assets/known.png").write_bytes(PNG_A)
+        result = self.run_fetch(root, f"{self.base}/gallery", "--with-images")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.raw_files(root), ["raw/assets/gallery-1.png", "raw/assets/known.png", "raw/gallery.md"])
+        text = (root / "raw/gallery.md").read_text(encoding="utf-8")
+        self.assertIn("![[raw/assets/known.png]] (First chart)", text)
+        self.assertEqual((root / "raw/assets/gallery-1.png").read_bytes(), PNG_B)
+
+    def test_with_images_does_not_overwrite_an_existing_asset_name(self) -> None:
+        root = self.make_root()
+        (root / "raw/assets").mkdir()
+        (root / "raw/assets/gallery-1.png").write_bytes(b"something else")
+        result = self.run_fetch(root, f"{self.base}/gallery", "--with-images")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual((root / "raw/assets/gallery-1.png").read_bytes(), b"something else")
+        self.assertEqual((root / "raw/assets/gallery-2.png").read_bytes(), PNG_A)
+
+    def test_max_images_limits_what_is_fetched(self) -> None:
+        root = self.make_root()
+        result = self.run_fetch(root, f"{self.base}/gallery", "--with-images", "--max-images", "1")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.raw_files(root), ["raw/assets/gallery-1.png", "raw/gallery.md"])
+        self.assertNotIn("/img/b.png", _Handler.hits)
+        self.assertIn("over the --max-images limit of 1", result.stderr)
+
+    def test_with_images_dry_run_writes_nothing(self) -> None:
+        root = self.make_root()
+        result = self.run_fetch(root, f"{self.base}/gallery", "--with-images", "--dry-run")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.raw_files(root), [])
+        self.assertIn("would write raw/gallery.md", result.stdout)
+        self.assertIn("image: raw/assets/gallery-1.png", result.stdout)
+
+    def test_page_already_saved_without_images_is_still_a_duplicate(self) -> None:
+        root = self.make_root()
+        self.assertEqual(self.run_fetch(root, f"{self.base}/gallery").returncode, 0)
+        result = self.run_fetch(root, f"{self.base}/gallery", "--with-images", "--name", "again")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("duplicate of raw/gallery.md", result.stderr)
+        self.assertEqual(self.raw_files(root), ["raw/gallery.md"])
+
+    def test_proxy_receives_the_request_for_a_host_that_does_not_resolve_here(self) -> None:
+        root = self.make_root()
+        port = self.server.server_address[1]
+        result = self.run_fetch(
+            root, "http://notebook-source.invalid/article", "--proxy", f"http://user:p%40ss@127.0.0.1:{port}",
+            allow_private=False,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.values(result.stdout)["canonical_url"], "http://notebook-source.invalid/article")
+        self.assertEqual(_Handler.proxied, [("http://notebook-source.invalid/article", "Basic dXNlcjpwQHNz")])
+        self.assertIn("Review material", (root / "raw/spaced-repetition-explained.md").read_text(encoding="utf-8"))
+
+    def test_proxy_does_not_lift_the_private_address_check(self) -> None:
+        root = self.make_root()
+        port = self.server.server_address[1]
+        result = self.run_fetch(
+            root, f"{self.base}/article", "--proxy", f"http://127.0.0.1:{port}", allow_private=False
+        )
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("non-public address", result.stderr)
+        self.assertEqual(_Handler.proxied, [])
+
+    def test_https_goes_through_the_proxy_with_connect(self) -> None:
+        root = self.make_root()
+        port = self.server.server_address[1]
+        result = self.run_fetch(
+            root, "https://notebook-source.invalid/article", "--proxy", f"127.0.0.1:{port}", allow_private=False
+        )
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("fetch failed", result.stderr)
+        self.assertEqual(_Handler.proxied, [("CONNECT notebook-source.invalid:443", None)])
+        self.assertEqual(self.raw_files(root), [])
+
+    def test_unsupported_proxy_scheme_is_refused(self) -> None:
+        root = self.make_root()
+        result = self.run_fetch(root, f"{self.base}/article", "--proxy", "socks5://127.0.0.1:1080")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("only http:// proxies are supported", result.stderr)
+
+    def test_env_proxy_honours_no_proxy(self) -> None:
+        with mock.patch.dict("os.environ", {"http_proxy": "http://127.0.0.1:9", "no_proxy": "example.org"}, clear=True):
+            settings = fetch_to_raw.proxy_settings("env")
+            self.assertIsNotNone(settings)
+            self.assertEqual(settings.proxy_for("http", "other.test"), fetch_to_raw.Proxy("127.0.0.1", 9))
+            self.assertIsNone(settings.proxy_for("http", "example.org"))
+            self.assertIsNone(settings.proxy_for("https", "other.test"))
+
 
 
 if __name__ == "__main__":
