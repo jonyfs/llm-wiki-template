@@ -226,5 +226,51 @@ class LinuxInstallerTest(unittest.TestCase):
         self.assertFalse((home / "Documents").exists(), "nothing is created before the name is accepted")
 
 
+class BootstrapFishTests(unittest.TestCase):
+    """bootstrap.sh writes one line for fish. Run that line in fish itself."""
+
+    def fish(self) -> str:
+        path = shutil.which("fish")
+        if path:
+            return path
+        # The Linux legs of the workflow install fish, so a missing fish there would hide a broken check.
+        if os.environ.get("CI") and os.environ.get("RUNNER_OS") == "Linux":
+            raise AssertionError("fish is required on the Linux CI runners but is not installed")
+        raise unittest.SkipTest("fish not installed")
+
+    def test_fish_line_puts_the_scripts_folder_on_the_path_once(self) -> None:
+        fish = self.fish()
+        echo_lines = [
+            line.strip()
+            for line in (SCRIPTS / "bootstrap.sh").read_text(encoding="utf-8").splitlines()
+            if line.strip().startswith('echo "contains -- ')
+        ]
+        self.assertEqual(len(echo_lines), 1, "bootstrap.sh should write exactly one fish line")
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp) / "home with space"
+            scripts = home / ".llm-wiki" / "scripts"
+            conf = home / ".config" / "fish" / "conf.d"
+            scripts.mkdir(parents=True)
+            conf.mkdir(parents=True)
+            tool = scripts / "llm-wiki-probe"
+            tool.write_text("#!/bin/sh\necho probe-ok\n", encoding="utf-8")
+            tool.chmod(0o755)
+            env = {"PATH": os.environ["PATH"], "HOME": str(home), "XDG_CONFIG_HOME": str(home / ".config")}
+            line = subprocess.run(
+                ["bash", "-c", echo_lines[0]],
+                env={**env, "LLM_WIKI_HOME": str(home / ".llm-wiki")},
+                capture_output=True, text=True, check=True,
+            ).stdout
+            (conf / "llm-wiki.fish").write_text(line, encoding="utf-8")
+            # Source the file a second time, as a nested fish or a re-run would: the folder must not be added twice.
+            script = f"source '{conf / 'llm-wiki.fish'}'; llm-wiki-probe; string join \\n $PATH"
+            result = subprocess.run([fish, "-c", script], env=env, capture_output=True, text=True, check=False)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(result.stderr, "")
+            lines = result.stdout.splitlines()
+            self.assertEqual(lines[0], "probe-ok")
+            self.assertEqual(lines[1:].count(str(scripts)), 1)
+
+
 if __name__ == "__main__":
     unittest.main()
