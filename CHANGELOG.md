@@ -1,10 +1,12 @@
 # Changelog
 
-All notable changes to this template are listed here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). The template has no numbered releases yet, so every change sits under "Unreleased".
+All notable changes to this template are listed here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Releases are git tags; changes that are not in a release yet sit under "Unreleased".
 
 Entries marked **Behaviour change** affect notebooks made from the template once they take the update.
 
 ## [Unreleased]
+
+## [1.0.0] - 2026-12-12
 
 ### Added
 
@@ -59,7 +61,7 @@ Entries marked **Behaviour change** affect notebooks made from the template once
 - `new-llm-wiki.sh` and `update-llm-wiki.sh` no longer pipe into `grep -q` under `pipefail`, where the result could be wrong when `grep` exits early.
 - CI runs the Python 3.9 tests on Ubuntu 24.04, because the newer Ubuntu image has no Python 3.9 build.
 - New notebooks no longer receive the template's `.github/FUNDING.yml` and `.github/CODEOWNERS`, which named the template's owner.
-- Frontmatter values in single quotes are read again. An earlier commit on this branch rejected them.
+- Frontmatter values in single quotes are read again. An earlier commit rejected them.
 - Lint checks a quote against the raw file linked just before it, so a footnote that cites two raw files no longer fails.
 - `fetch_to_raw.py` reads the encoding a page declares in a `<meta>` tag or byte order mark, and refuses a page it cannot decode instead of saving damaged text.
 - `fetch_to_raw.py` refuses a page whose text is already in `raw/` under another address or fetch date.
