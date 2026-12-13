@@ -38,13 +38,14 @@ class InstallLlmWikiTests(unittest.TestCase):
         ingest = (target / "llm-wiki-ingest" / "SKILL.md").read_text(encoding="utf-8")
         self.assertIn(MARKER, read_only)
         self.assertIn(MARKER, ingest)
-        self.assertIn(str(REPO_ROOT.resolve()), read_only)
-        self.assertIn(str(REPO_ROOT.resolve()), ingest)
+        # The generated skills name the wiki with forward slashes on every system.
+        self.assertIn(REPO_ROOT.resolve().as_posix(), read_only)
+        self.assertIn(REPO_ROOT.resolve().as_posix(), ingest)
         self.assertIn("name: llm-wiki\n", read_only)
         self.assertIn("name: llm-wiki-ingest\n", ingest)
         self.assertIn("read-only", read_only.lower())
         self.assertIn(
-            str((REPO_ROOT / ".agents" / "skills" / "wiki-ingest" / "SKILL.md").resolve()),
+            (REPO_ROOT / ".agents" / "skills" / "wiki-ingest" / "SKILL.md").resolve().as_posix(),
             ingest,
         )
 

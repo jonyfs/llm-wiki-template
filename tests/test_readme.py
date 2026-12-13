@@ -1,4 +1,5 @@
 """Keep the README honest: images exist, the scripts are linked, not pasted, intro anchors resolve."""
+import os
 import re
 import shutil
 import subprocess
@@ -43,7 +44,8 @@ class StarterScriptTest(unittest.TestCase):
         for path in (SCRIPT, ROOT / "scripts" / "update-llm-wiki.sh"):
             if not path.is_file():
                 continue
-            self.assertTrue(path.stat().st_mode & 0o111, f"{path.name} must be executable")
+            if os.name != "nt":  # Windows has no executable bit
+                self.assertTrue(path.stat().st_mode & 0o111, f"{path.name} must be executable")
             if bash:
                 self.assertEqual(subprocess.run([bash, "-n", str(path)]).returncode, 0, path.name)
 

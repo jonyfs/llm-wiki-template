@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 import ast
 import inspect
 import json
@@ -370,7 +371,8 @@ class AtomicWriteTests(unittest.TestCase):
         wiki_schema.atomic_write_text(target, "new text é\n")
 
         self.assertEqual(target.read_text(encoding="utf-8"), "new text é\n")
-        self.assertEqual(target.stat().st_mode & 0o777, 0o644)
+        if os.name != "nt":  # Windows has no POSIX permission bits
+            self.assertEqual(target.stat().st_mode & 0o777, 0o644)
         self.assertEqual(sorted(p.name for p in temp_dir.iterdir()), ["page.md"])
 
 

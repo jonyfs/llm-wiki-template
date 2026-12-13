@@ -322,7 +322,8 @@ class WikiIndexTests(unittest.TestCase):
 
         names = sorted(path.name for path in (root / "wiki").iterdir() if path.name.startswith("."))
         self.assertEqual(names, [".graph.json", ".index.json", ".index.sqlite"])
-        self.assertEqual((root / "wiki" / ".index.sqlite").stat().st_mode & 0o777, 0o644)
+        if os.name != "nt":  # Windows has no POSIX permission bits
+            self.assertEqual((root / "wiki" / ".index.sqlite").stat().st_mode & 0o777, 0o644)
 
         graph_path = root / "wiki" / ".graph.json"
         graph = json.loads(graph_path.read_text(encoding="utf-8"))

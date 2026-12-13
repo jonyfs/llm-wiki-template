@@ -1,7 +1,7 @@
 name: windows-installers
 
-# Runs the Windows starter on Windows PowerShell 5.1, the version that ships with Windows and that the
-# double-click installer uses. Nothing else in CI runs on Windows, so this job is what catches 5.1-only failures.
+# Runs the Windows starter, the update wrapper and the llm-wiki command on Windows PowerShell 5.1, the version
+# that ships with Windows and that the double-click installer uses. A second job runs the Python tests on Windows.
 
 on:
   push:
@@ -69,3 +69,35 @@ jobs:
           $tokens = $null
           [void][System.Management.Automation.Language.Parser]::ParseFile("$env:GITHUB_WORKSPACE\scripts\install-windows.ps1", [ref]$tokens, [ref]$errs)
           if ($errs.Count -gt 0) { $errs | ForEach-Object { Write-Error $_.Message }; exit 1 }
+
+      - name: Run the update wrapper on the notebook (dry run)
+        run: |
+          $nb = Join-Path $env:RUNNER_TEMP 'work\ci-wiki'
+          $out = & powershell.exe -NoProfile -ExecutionPolicy Bypass -File (Join-Path $nb 'scripts\update-llm-wiki.ps1') 2>&1 | Out-String
+          $code = $LASTEXITCODE
+          Write-Host $out
+          if ($code -ne 0) { Write-Error "update wrapper exited with $code"; exit 1 }
+          Set-Location -LiteralPath $nb
+          $dirty = @(git status --porcelain)
+          if ($dirty.Count -ne 0) { Write-Error "a dry run changed files: $($dirty -join ', ')"; exit 1 }
+
+      - name: Run the llm-wiki command
+        run: |
+          $out = & powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$env:GITHUB_WORKSPACE\scripts\llm-wiki.ps1" help 2>&1 | Out-String
+          if ($LASTEXITCODE -ne 0) { Write-Error "llm-wiki help exited with $LASTEXITCODE"; exit 1 }
+          Write-Host $out
+
+  # The Python helpers are meant to work on Windows too. The shell-script tests are left to the other workflows.
+  windows-python:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: Run the Python tests
+        run: python -m unittest discover -s tests -t .
+      - name: Lint the wiki
+        run: python scripts/lint.py
+      - name: Lint the example notebook
+        run: python scripts/lint.py --root examples/populated-wiki --no-cache

@@ -6,6 +6,17 @@ Entries marked **Behaviour change** affect notebooks made from the template once
 
 ## [Unreleased]
 
+### Added
+
+- `wiki_search.py` prints a note on stderr when a wiki of 300 pages or more has no index on disk, with the command that saves one (`python3 scripts/wiki_search.py --rebuild`). It still writes nothing by itself, and `--no-write` keeps it silent.
+- CI runs the Python tests and both lint checks on Windows, and runs the update wrapper and the `llm-wiki` command on Windows PowerShell 5.1.
+- A test fetches an https page through a local proxy end to end and checks that the certificate is verified against the site's name, not the proxy's.
+
+### Fixed
+
+- `benchmark.py` reported lint violations on Windows because the raw files it generates were written with Windows line endings and no longer matched their hashes.
+- `install_llm_wiki.py` wrote the generated skills with Windows line endings on Windows.
+
 ## [1.1.0] - 2026-12-13
 
 ### Added

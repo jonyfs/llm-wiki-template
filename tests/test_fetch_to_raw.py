@@ -4,7 +4,10 @@ import contextlib
 import hashlib
 import io
 import re
+import select
 import shutil
+import socket
+import ssl
 import subprocess
 import sys
 import tempfile
@@ -585,6 +588,112 @@ class FetchToRawTests(unittest.TestCase):
             self.assertIsNone(settings.proxy_for("http", "example.org"))
             self.assertIsNone(settings.proxy_for("https", "other.test"))
 
+
+
+class _TunnelProxy(BaseHTTPRequestHandler):
+    """A CONNECT proxy that relays bytes both ways and records what it was asked to reach."""
+
+    tunnels: list[str] = []
+
+    def log_message(self, format: str, *args: object) -> None:  # noqa: A002 - silence the server
+        pass
+
+    def do_CONNECT(self) -> None:  # noqa: N802 - http.server naming
+        host, _, port = self.path.rpartition(":")
+        _TunnelProxy.tunnels.append(self.path)
+        try:
+            upstream = socket.create_connection((host, int(port)), timeout=10)
+        except OSError:
+            self.send_error(502)
+            return
+        self.send_response(200, "Connection established")
+        self.end_headers()
+        self.close_connection = True
+        pair = {self.connection: upstream, upstream: self.connection}
+        try:
+            while True:
+                readable, _, _ = select.select(list(pair), [], [], 10)
+                if not readable:
+                    return
+                for sock in readable:
+                    data = sock.recv(65536)
+                    if not data:
+                        return
+                    pair[sock].sendall(data)
+        except OSError:
+            return
+        finally:
+            upstream.close()
+
+
+class HttpsThroughProxyTests(unittest.TestCase):
+    """An https page fetched end to end: CONNECT through a proxy, then TLS checked against the origin's name."""
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        openssl = shutil.which("openssl")
+        if not openssl:
+            raise unittest.SkipTest("openssl not installed")
+        cls.tmp = Path(tempfile.mkdtemp(prefix="fetch-tls-"))
+        cert, key = cls.tmp / "cert.pem", cls.tmp / "key.pem"
+        made = subprocess.run(
+            [
+                openssl, "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "2", "-subj", "/CN=localhost",
+                "-addext", "subjectAltName=DNS:localhost", "-keyout", str(key), "-out", str(cert),
+            ],
+            capture_output=True, text=True, check=False,
+        )
+        if made.returncode != 0:
+            shutil.rmtree(cls.tmp, ignore_errors=True)
+            raise unittest.SkipTest(f"openssl could not make a test certificate: {made.stderr.strip()[:200]}")
+        server_context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        server_context.load_cert_chain(str(cert), str(key))
+        cls.origin = ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
+        cls.origin.socket = server_context.wrap_socket(cls.origin.socket, server_side=True)
+        cls.proxy = ThreadingHTTPServer(("127.0.0.1", 0), _TunnelProxy)
+        cls.threads = [threading.Thread(target=server.serve_forever, daemon=True) for server in (cls.origin, cls.proxy)]
+        for thread in cls.threads:
+            thread.start()
+        cls.client_context = ssl.create_default_context(cafile=str(cert))
+
+    @classmethod
+    def tearDownClass(cls) -> None:
+        for server in (cls.origin, cls.proxy):
+            server.shutdown()
+            server.server_close()
+        for thread in cls.threads:
+            thread.join(timeout=5)
+        shutil.rmtree(cls.tmp, ignore_errors=True)
+
+    def setUp(self) -> None:
+        _TunnelProxy.tunnels = []
+
+    def make_fetch(self):  # noqa: ANN201 - the fetch callable
+        proxy = fetch_to_raw.Proxy("127.0.0.1", self.proxy.server_address[1])
+        return fetch_to_raw.make_fetch(
+            True, 10, 1024 * 1024, context=self.client_context, proxies=fetch_to_raw.ProxySettings({"https": proxy})
+        )
+
+    def test_https_page_arrives_through_the_tunnel(self) -> None:
+        port = self.origin.server_address[1]
+        result = self.make_fetch()(f"https://localhost:{port}/article")
+        self.assertEqual(result.http_status, 200)
+        self.assertEqual(result.body, ARTICLE)
+        self.assertEqual(result.final_url, f"https://localhost:{port}/article")
+        self.assertEqual(_TunnelProxy.tunnels, [f"localhost:{port}"])
+
+    def test_https_redirect_is_followed_through_the_tunnel(self) -> None:
+        port = self.origin.server_address[1]
+        result = self.make_fetch()(f"https://localhost:{port}/redirect")
+        self.assertEqual(result.body, ARTICLE)
+        self.assertEqual(_TunnelProxy.tunnels, [f"localhost:{port}"] * 2)
+
+    def test_certificate_is_checked_against_the_origin_name_not_the_proxy(self) -> None:
+        port = self.origin.server_address[1]
+        # The certificate names localhost only, so the same server reached as 127.0.0.1 must fail.
+        with self.assertRaises(ssl.SSLCertVerificationError):
+            self.make_fetch()(f"https://127.0.0.1:{port}/article")
+        self.assertEqual(_TunnelProxy.tunnels, [f"127.0.0.1:{port}"])
 
 
 if __name__ == "__main__":

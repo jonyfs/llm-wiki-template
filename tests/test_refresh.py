@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 import json
 import shutil
 import subprocess
@@ -207,7 +208,8 @@ class RefreshScriptTests(unittest.TestCase):
 
         self.load_report(self.run_refresh_json(root))
 
-        self.assertEqual(alpha.stat().st_mode & 0o777, 0o644)
+        if os.name != "nt":  # Windows has no POSIX permission bits
+            self.assertEqual(alpha.stat().st_mode & 0o777, 0o644)
         self.assertEqual([p for p in (root / "wiki").rglob("*") if p.name.endswith(".tmp")], [])
 
     def test_refresh_fails_on_dependency_cycle(self) -> None:

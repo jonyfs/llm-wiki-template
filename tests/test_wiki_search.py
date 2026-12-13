@@ -11,6 +11,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -157,7 +158,9 @@ class WikiSearchTests(unittest.TestCase):
     def test_search_works_when_repo_path_contains_uri_special_characters(self) -> None:
         parent = Path(tempfile.mkdtemp(prefix="search-uri-"))
         self.addCleanup(lambda: shutil.rmtree(parent, ignore_errors=True))
-        for name in ("wiki#hash", "wiki%20space", "wiki?query"):
+        # Windows does not allow "?" in a folder name.
+        names = ("wiki#hash", "wiki%20space") if os.name == "nt" else ("wiki#hash", "wiki%20space", "wiki?query")
+        for name in names:
             root = parent / name
             shutil.copytree(FIXTURES_ROOT / "lint_valid_research", root)
             self.build_index(root)
@@ -282,6 +285,29 @@ class WikiSearchTests(unittest.TestCase):
         self.assertIn("key-rotation", result.stdout)
         self.assertFalse((root / "wiki" / ".index.json").exists())
         self.assertFalse((root / "wiki" / ".index.sqlite").exists())
+
+    def test_small_wiki_without_an_index_prints_no_note(self) -> None:
+        root = self.copy_fixture()
+
+        result = self.run_search(root, "rotation")
+
+        self.assertEqual(result.stderr, "")
+
+    def test_large_wiki_without_an_index_says_how_to_save_one(self) -> None:
+        root = self.copy_fixture()
+        stderr = io.StringIO()
+        with mock.patch.object(wiki_search, "LARGE_WIKI_PAGES", 1), contextlib.redirect_stderr(stderr):
+            _data, connection = wiki_search.load_state(root, rebuild=False)
+            connection.close()
+        self.assertIn("no search index on disk", stderr.getvalue())
+        self.assertIn("wiki_search.py --rebuild", stderr.getvalue())
+        self.assertFalse((root / "wiki" / ".index.sqlite").exists(), "the note never writes the index itself")
+
+        quiet = io.StringIO()
+        with mock.patch.object(wiki_search, "LARGE_WIKI_PAGES", 1), contextlib.redirect_stderr(quiet):
+            _data, connection = wiki_search.load_state(root, rebuild=False, write=False)
+            connection.close()
+        self.assertEqual(quiet.getvalue(), "", "--no-write is read-only use: no advice to write")
 
     def make_stale(self, root: Path) -> Path:
         path = root / "wiki" / "concepts" / "key-rotation.md"
