@@ -6,6 +6,8 @@ Entries marked **Behaviour change** affect notebooks made from the template once
 
 ## [Unreleased]
 
+## [1.1.0] - 2026-12-13
+
 ### Added
 
 - `fetch_to_raw.py --with-images` saves the images in the kept part of an HTML page under `raw/assets/`, named `<slug>-<n>.<ext>`, and puts an `![[raw/assets/...]]` embed where each one stood. Each image passes the same address, type and size checks as the page. An image already in `raw/assets/` is reused, and one that cannot be saved becomes an `[image not saved: <url>]` note. `--max-images` caps how many are saved (default 20).
