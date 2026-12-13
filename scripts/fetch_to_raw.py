@@ -9,7 +9,18 @@ conversion. Only http and https URLs are accepted; URLs with credentials are ref
 resolved and every address must be global (no loopback, private, link-local, multicast, reserved or
 unspecified address) unless --allow-private is given. The connection goes to the address that was
 checked, so a second DNS answer cannot redirect it, and redirects are followed by hand with the same
-checks on every hop. Environment proxies are not used.
+checks on every hop. Environment proxies are not used unless --proxy is given.
+
+--proxy http://host:port sends every request through that HTTP proxy (CONNECT for https). --proxy env
+takes the proxy from the environment or system settings and honours NO_PROXY. Through a proxy the
+connection cannot be pinned to a checked address: a host that resolves here to a non-public address is
+still refused, and a host that does not resolve here is left to the proxy. The proxy's own address is
+not checked, because the user named it.
+
+--with-images also saves the images inside the kept part of an HTML page under raw/assets/, named
+<slug>-<n>.<ext>, and puts an ![[raw/assets/...]] embed where each one stood. Every image goes through
+the same address, type and size checks as the page. An image that cannot be saved becomes a
+"[image not saved: <url>]" note and does not stop the page. At most --max-images are saved (default 20).
 
 HTML is saved as markdown-ish text under a small header (title, source URL, fetch date), or as the
 original bytes with --keep-html. text/plain, text/markdown, text/csv and application/json are saved
@@ -23,6 +34,7 @@ On success it prints the path written and the values for the source page frontma
     fetched_at: 2026-12-12
     http_status: 200
     raw_sha256: <hex>
+    image: raw/assets/<subject>/<slug>-1.png    (one line per image, only with --with-images)
 
 --timeout bounds each request as a whole (connect plus the body read), checked after every socket read.
 
@@ -33,6 +45,7 @@ network error); 2 command-line usage error reported by argparse.
 from __future__ import annotations
 
 import argparse
+import base64
 import hashlib
 import http.client
 import ipaddress
@@ -42,12 +55,13 @@ import ssl
 import sys
 import time
 import unicodedata
+import urllib.request
 from collections.abc import Callable
 from dataclasses import dataclass
 from email.utils import parsedate_to_datetime
 from html.parser import HTMLParser
 from pathlib import Path
-from urllib.parse import quote, urljoin, urlsplit, urlunsplit
+from urllib.parse import quote, unquote, urljoin, urlsplit, urlunsplit
 
 from raw_manifest import build_manifest, find_duplicates, normalized_digest
 from web_tools import FetchResult, RateLimitError, fetch_with_retry, html_to_markdown, utc_fetch_date
@@ -66,6 +80,11 @@ META_CHARSET_RE = re.compile(rb"""<meta[^>]+charset\s*=\s*["']?\s*([A-Za-z0-9._:
 # The header block render_markdown() writes above the page text.
 SAVED_HEADER_RE = re.compile(r"\A# [^\n]*\n\nSource: [^\n]*\nFetched: \d{4}-\d{2}-\d{2}\n\n---\n\n")
 MAX_REDIRECTS = 5
+DEFAULT_MAX_IMAGES = 20
+IMG_TAG_RE = re.compile(r"<img\b[^>]*>", re.IGNORECASE)
+# Stands where an image was while the page is converted to text; swapped for an embed or a note afterwards.
+IMAGE_TOKEN = "LLMWIKIIMAGE{}TOKEN"
+IMAGE_TOKEN_RE = re.compile(r"LLMWIKIIMAGE(\d+)TOKEN")
 MAX_RETRY_AFTER = 60.0
 READ_CHUNK = 64 * 1024
 SLUG_MAX_CHARS = 80
@@ -188,6 +207,82 @@ def pick_addresses(host: str, port: int, allow_private: bool, resolver: Resolver
     return addresses
 
 
+# --- Proxy --------------------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class Proxy:
+    host: str
+    port: int
+    authorization: str | None = None
+
+    def headers(self) -> dict[str, str]:
+        return {"Proxy-Authorization": self.authorization} if self.authorization else {}
+
+
+@dataclass(frozen=True)
+class ProxySettings:
+    """The proxy to use for each URL scheme, and whether NO_PROXY style exceptions apply."""
+
+    by_scheme: dict[str, Proxy]
+    honour_bypass: bool = False
+
+    def proxy_for(self, scheme: str, host: str) -> Proxy | None:
+        proxy = self.by_scheme.get(scheme)
+        if proxy is None:
+            return None
+        if self.honour_bypass:
+            try:
+                if urllib.request.proxy_bypass(host):
+                    return None
+            except OSError:
+                pass
+        return proxy
+
+
+def parse_proxy_url(value: str) -> Proxy:
+    """An http://[user:password@]host[:port] proxy address, or FetchRefused."""
+    if CONTROL_RE.search(value):
+        raise FetchRefused("proxy address contains whitespace or control characters")
+    parts = urlsplit(value if "://" in value else "http://" + value)
+    if parts.scheme.lower() != "http":
+        raise FetchRefused(f"only http:// proxies are supported, not {parts.scheme}://")
+    try:
+        host, port = parts.hostname, parts.port or 8080
+    except ValueError:
+        raise FetchRefused("proxy address has an invalid port") from None
+    if not host:
+        raise FetchRefused("proxy address has no host")
+    authorization = None
+    if parts.username is not None:
+        pair = f"{unquote(parts.username)}:{unquote(parts.password or '')}"
+        authorization = "Basic " + base64.b64encode(pair.encode("utf-8")).decode("ascii")
+    return Proxy(host, port, authorization)
+
+
+def proxy_settings(value: str | None) -> ProxySettings | None:
+    """Settings for --proxy: None without the flag, the environment for "env", else one address for both schemes."""
+    if not value:
+        return None
+    if value == "env":
+        found = urllib.request.getproxies()
+        by_scheme = {scheme: parse_proxy_url(found[scheme]) for scheme in ("http", "https") if found.get(scheme)}
+        return ProxySettings(by_scheme, honour_bypass=True)
+    proxy = parse_proxy_url(value)
+    return ProxySettings({"http": proxy, "https": proxy})
+
+
+def ascii_netloc(host: str, port: int, scheme: str) -> str:
+    """host[:port] for an absolute request line; IDNA for non-ASCII names, brackets for IPv6."""
+    try:
+        host.encode("ascii")
+    except UnicodeEncodeError:
+        host = host.encode("idna").decode("ascii")
+    if ":" in host:
+        host = f"[{host}]"
+    return host if port == (443 if scheme == "https" else 80) else f"{host}:{port}"
+
+
 # --- HTTP ---------------------------------------------------------------------------------------
 
 
@@ -289,6 +384,7 @@ def make_fetch(
     max_bytes: int,
     resolver: Resolver = resolve_host,
     context: ssl.SSLContext | None = None,
+    proxies: ProxySettings | None = None,
 ) -> Callable[[str], RawFetchResult]:
     """Build the urllib-free fetch callable that `web_tools.fetch_with_retry` drives."""
     tls_context = context or ssl.create_default_context()
@@ -298,16 +394,36 @@ def make_fetch(
         current = url
         for _hop in range(MAX_REDIRECTS + 1):
             scheme, host, port = check_url(current)
-            addresses = pick_addresses(host, port, allow_private, resolver)
-            if scheme == "https":
-                connection: http.client.HTTPConnection = _PinnedHTTPSConnection(host, port, addresses, timeout, tls_context)
-            else:
-                connection = _PinnedHTTPConnection(host, port, addresses, timeout)
             parts = urlsplit(current)
             # http.client sends the request line as ASCII, so percent-encode anything else.
             target = urlunsplit(
                 ("", "", quote(parts.path or "/", safe=URL_PATH_SAFE), quote(parts.query, safe=URL_QUERY_SAFE), "")
             )
+            proxy = proxies.proxy_for(scheme, host) if proxies else None
+            proxy_headers: dict[str, str] = {}
+            connection: http.client.HTTPConnection
+            if proxy is None:
+                addresses = pick_addresses(host, port, allow_private, resolver)
+                if scheme == "https":
+                    connection = _PinnedHTTPSConnection(host, port, addresses, timeout, tls_context)
+                else:
+                    connection = _PinnedHTTPConnection(host, port, addresses, timeout)
+            else:
+                # The proxy resolves the name, so the connection cannot be pinned. Refuse what resolves
+                # here to a non-public address; a name that does not resolve here is the proxy's to find.
+                try:
+                    local = resolver(host, port)
+                except (OSError, UnicodeError):
+                    local = []
+                if local:
+                    pick_addresses(host, port, allow_private, lambda _host, _port: local)
+                if scheme == "https":
+                    connection = http.client.HTTPSConnection(proxy.host, proxy.port, timeout=timeout, context=tls_context)
+                    connection.set_tunnel(host, port, headers=proxy.headers())
+                else:
+                    connection = http.client.HTTPConnection(proxy.host, proxy.port, timeout=timeout)
+                    target = f"http://{ascii_netloc(host, port, scheme)}{target}"
+                    proxy_headers = proxy.headers()
             try:
                 connection.request(
                     "GET",
@@ -317,6 +433,7 @@ def make_fetch(
                         "Accept": "text/html,application/xhtml+xml,text/plain;q=0.9,*/*;q=0.8",
                         "Accept-Encoding": "identity",
                         "Connection": "close",
+                        **proxy_headers,
                     },
                 )
                 response = connection.getresponse()
@@ -479,6 +596,57 @@ def body_duplicates(root: Path, text: str) -> list[str]:
     return found
 
 
+class _ImgAttributes(HTMLParser):
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self.attrs: dict[str, str] = {}
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        if tag == "img" and not self.attrs:
+            self.attrs = {name: value or "" for name, value in attrs}
+
+
+def image_source(tag: str, base_url: str) -> tuple[str, str] | None:
+    """(absolute http(s) URL, alt text) for one <img> tag, or None when it has no fetchable address."""
+    parser = _ImgAttributes()
+    try:
+        parser.feed(tag)
+        parser.close()
+    except Exception:  # noqa: BLE001 - untrusted markup must never stop the save
+        return None
+    attrs = parser.attrs
+    srcset = attrs.get("srcset", "").split(",")[0].split()
+    for candidate in (attrs.get("src", ""), attrs.get("data-src", ""), srcset[0] if srcset else ""):
+        candidate = candidate.strip()
+        if not candidate or candidate.lower().startswith("data:"):
+            continue
+        try:
+            url = urljoin(base_url, candidate)
+        except ValueError:
+            continue
+        if urlsplit(url).scheme.lower() in {"http", "https"}:
+            return urlunsplit(urlsplit(url)._replace(fragment="")), clean_line(attrs.get("alt", ""))
+    return None
+
+
+def mark_images(html: str, base_url: str) -> tuple[str, list[tuple[str, str]]]:
+    """Replace each <img> with a text token. Return the HTML and the (url, alt) each token number stands for."""
+    images: list[tuple[str, str]] = []
+    numbers: dict[str, int] = {}
+
+    def replace(match: re.Match[str]) -> str:
+        found = image_source(match.group(0), base_url)
+        if found is None:
+            return ""
+        url, alt = found
+        if url not in numbers:
+            numbers[url] = len(images)
+            images.append((url, alt))
+        return f" {IMAGE_TOKEN.format(numbers[url])} "
+
+    return IMG_TAG_RE.sub(replace, html), images
+
+
 def render_markdown(title: str, url: str, fetched_at: str, text: str) -> str:
     heading = title or url
     return f"# {heading}\n\nSource: {url}\nFetched: {fetched_at}\n\n---\n\n{text}"
@@ -489,6 +657,9 @@ class Planned:
     rel_path: str
     data: bytes
     text: str | None = None  # the converted page text, without the header block
+    title: str = ""
+    marked_text: str | None = None  # with --with-images: the page text with a token where each image stood
+    images: tuple[tuple[str, str], ...] = ()  # (url, alt) by token number
 
 
 def plan_output(result: RawFetchResult, args: argparse.Namespace, canonical_url: str, fetched_at: str) -> Planned:
@@ -502,7 +673,13 @@ def plan_output(result: RawFetchResult, args: argparse.Namespace, canonical_url:
             return Planned("/".join(["raw", *subject, slug + ".html"]), result.body)
         text = html_to_markdown(html)
         markdown = render_markdown(title, canonical_url, fetched_at, text)
-        return Planned("/".join(["raw", *subject, slug + ".md"]), markdown.encode("utf-8"), text)
+        rel_path = "/".join(["raw", *subject, slug + ".md"])
+        if args.with_images:
+            marked_html, images = mark_images(html, result.final_url or canonical_url)
+            if images:
+                marked_text = html_to_markdown(marked_html)
+                return Planned(rel_path, markdown.encode("utf-8"), text, title, marked_text, tuple(images))
+        return Planned(rel_path, markdown.encode("utf-8"), text)
     slug = check_segment(derive_slug(args.name, "", canonical_url), "slug")
     if media in TEXT_EXTENSIONS:
         return Planned("/".join(["raw", *subject, slug + TEXT_EXTENSIONS[media]]), result.body)
@@ -513,6 +690,72 @@ def plan_output(result: RawFetchResult, args: argparse.Namespace, canonical_url:
         return Planned("/".join(["raw", "assets", *subject, slug + IMAGE_EXTENSIONS[media]]), result.body)
     shown = media or "no Content-Type"
     raise FetchRefused(f"refusing to save {shown}: only HTML, text, JSON, PDF and image responses are saved")
+
+
+IMAGE_FETCH_ERRORS = (FetchRefused, HttpStatusError, RateLimitError, ValueError, OSError, http.client.HTTPException)
+
+
+def save_images(
+    root: Path,
+    planned: Planned,
+    args: argparse.Namespace,
+    fetcher: Callable[[str], str | FetchResult],
+    sleep: Callable[[float], None],
+) -> tuple[str, list[tuple[str, bytes]]]:
+    """Fetch the images the kept page text refers to. Return the final text and the new files to write.
+
+    An image already in raw/assets/ with the same bytes is embedded from where it is. A failed image
+    leaves a note in the text and a line on stderr; it never stops the page.
+    """
+    assert planned.marked_text is not None
+    subject = [args.subject] if args.subject else []
+    stem = Path(planned.rel_path).stem
+    manifest = build_manifest(root)
+    new_files: list[tuple[str, bytes]] = []
+    by_digest: dict[str, str] = {}
+    replacements: dict[int, str] = {}
+    counter = 0
+    attempted = 0
+    for match in IMAGE_TOKEN_RE.finditer(planned.marked_text):
+        number = int(match.group(1))
+        if number in replacements or number >= len(planned.images):
+            continue
+        url, alt = planned.images[number]
+        note = f"[image not saved: {url}]"
+        if attempted >= args.max_images:
+            print(f"skipped image {url}: over the --max-images limit of {args.max_images}", file=sys.stderr)
+            replacements[number] = note
+            continue
+        attempted += 1
+        try:
+            check_url(url)
+            result = fetch_with_retry(fetcher, url, sleep=sleep)
+            if not isinstance(result, RawFetchResult) or result.content_type not in IMAGE_EXTENSIONS:
+                kind = result.content_type if isinstance(result, RawFetchResult) else "text"
+                raise FetchRefused(f"not an image ({kind or 'no Content-Type'})")
+        except IMAGE_FETCH_ERRORS as exc:
+            print(f"skipped image {url}: {exc}", file=sys.stderr)
+            replacements[number] = note
+            continue
+        digest = hashlib.sha256(result.body).hexdigest()
+        rel_path = by_digest.get(digest)
+        if rel_path is None:
+            rel_path = next((path for path in find_duplicates(manifest, result.body) if path.startswith("raw/assets/")), None)
+        if rel_path is None:
+            while True:
+                counter += 1
+                rel_path = "/".join(["raw", "assets", *subject, f"{stem}-{counter}{IMAGE_EXTENSIONS[result.content_type]}"])
+                target = root / rel_path
+                if not (target.exists() or target.is_symlink()):
+                    break
+            new_files.append((rel_path, result.body))
+        by_digest[digest] = rel_path
+        replacements[number] = f"![[{rel_path}]]" + (f" ({alt})" if alt else "")
+
+    def swap(match: re.Match[str]) -> str:
+        return replacements.get(int(match.group(1)), "")
+
+    return IMAGE_TOKEN_RE.sub(swap, planned.marked_text), new_files
 
 
 def write_new_file(root: Path, rel_path: str, data: bytes) -> Path:
@@ -543,12 +786,17 @@ def parse_args(argv: list[str]) -> argparse.Namespace:
     parser.add_argument("--timeout", type=float, default=DEFAULT_TIMEOUT, help="Seconds per request (default 30).")
     parser.add_argument("--max-bytes", type=int, default=DEFAULT_MAX_BYTES, help="Size cap in bytes (default 5 MB).")
     parser.add_argument("--allow-private", action="store_true", help="Allow loopback, private and link-local hosts.")
+    parser.add_argument("--proxy", help="HTTP proxy as http://host:port, or 'env' for the environment's proxy.")
+    parser.add_argument("--with-images", action="store_true", help="Also save an HTML page's images under raw/assets/.")
+    parser.add_argument("--max-images", type=int, default=DEFAULT_MAX_IMAGES, help="Most images to save (default 20).")
     parser.add_argument("--dry-run", action="store_true", help="Fetch and print what would be saved; write nothing.")
     args = parser.parse_args(argv)
     if args.timeout <= 0:
         parser.error("--timeout must be positive")
     if args.max_bytes <= 0:
         parser.error("--max-bytes must be positive")
+    if args.max_images <= 0:
+        parser.error("--max-images must be positive")
     return args
 
 
@@ -559,6 +807,7 @@ def main(
 ) -> int:
     args = parse_args(argv)
     root = Path(args.root).resolve()
+    image_files: list[tuple[str, bytes]] = []
     try:
         if args.name is not None:
             check_segment(args.name, "--name")
@@ -567,7 +816,9 @@ def main(
         check_url(args.url)
         if not (root / "raw").is_dir():
             raise FetchRefused(f"no raw/ directory under {root}")
-        fetcher = fetch or make_fetch(args.allow_private, args.timeout, args.max_bytes)
+        fetcher = fetch or make_fetch(
+            args.allow_private, args.timeout, args.max_bytes, proxies=proxy_settings(args.proxy)
+        )
         result = fetch_with_retry(fetcher, args.url, sleep=sleep)
         if not isinstance(result, RawFetchResult):
             # An injected fetch that returned text: treat it as an HTML page at the requested URL.
@@ -597,7 +848,13 @@ def main(
         if duplicates:
             print(f"refusing to save a duplicate of {duplicates[0]}", file=sys.stderr)
             return 1
+        if planned.marked_text is not None:
+            text, image_files = save_images(root, planned, args, fetcher, sleep)
+            markdown = render_markdown(planned.title, canonical_url, fetched_at, text)
+            planned = Planned(planned.rel_path, markdown.encode("utf-8"), planned.text)
         if not args.dry_run:
+            for image_path, image_data in image_files:
+                write_new_file(root, image_path, image_data)
             write_new_file(root, planned.rel_path, planned.data)
     except HttpStatusError as exc:
         print(f"http_status: {exc.status}")
@@ -626,6 +883,8 @@ def main(
     print(f"fetched_at: {fetched_at}")
     print(f"http_status: {result.http_status}")
     print(f"raw_sha256: {hashlib.sha256(planned.data).hexdigest()}")
+    for image_path, _data in image_files:
+        print(f"image: {image_path}")
     return 0
 
 
