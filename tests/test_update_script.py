@@ -260,7 +260,7 @@ class ManifestTest(unittest.TestCase):
         self.assertEqual(self.policy("AGENTS.md"), "merge")
         for path in (".agents/template-manifest", ".agents/skills/wiki-update/SKILL.md", ".agents/commands/wiki-update.md", "scripts/lint.py", "scripts/update-llm-wiki.sh", "scripts/update-llm-wiki.ps1",
                      "scripts/fetch_to_raw.py", "scripts/wiki_mcp.py", "tests/test_fetch_to_raw.py", "tests/test_wiki_mcp.py",
-                     "tests/test_lint.py", "tests/test_core_example_wiki.py", "examples/populated-wiki/wiki/index.md", "docs/migration.md", ".github/workflows/wiki-lint.yml", ".githooks/pre-commit"):
+                     "tests/test_lint.py", "tests/test_core_example_wiki.py", "examples/populated-wiki/wiki/index.md", "docs/migration.md", ".github/workflows/wiki-lint.yml", ".github/workflows/template-update-check.yml", "scripts/check_template_update.py", ".githooks/pre-commit"):
             self.assertEqual(self.policy(path), "managed", path)
         self.assertEqual(self.policy(".github/workflows/test.yml"), "once")
 

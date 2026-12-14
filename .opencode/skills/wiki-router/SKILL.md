@@ -25,6 +25,7 @@ Use this skill to pick one playbook. It does not do the work itself, and it does
 | Set or change the notebook's purpose, key questions, scope, or current focus | `wiki-maintenance` |
 | Change a convention in `AGENTS.md` or a skill | `wiki-maintenance` |
 | Update this notebook with the template's newer skills, scripts, tests and rules | `wiki-update` |
+| Ask whether the template has a new release, or what a new release brings | `wiki-update` |
 | Write or revise prose outside `wiki/` (`README.md`, `docs/`, commit or PR text) | `humanizer` |
 
 `humanizer` also runs on top of every skill above that writes prose. Each playbook says when.

@@ -35,6 +35,7 @@ merge	AGENTS.md
 once	.github/workflows/test.yml
 once	.claude/settings.json
 managed	.github/workflows/wiki-lint.yml
+managed	.github/workflows/template-update-check.yml
 managed	.githooks/*
 # scripts/* and tests/* cover new files such as scripts/update-llm-wiki.ps1 and scripts/wiki_mcp.py. Template-only
 # scripts and tests need a never line above, and the starters (new-llm-wiki.sh, new-llm-wiki.ps1) must remove them.

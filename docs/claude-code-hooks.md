@@ -54,10 +54,11 @@ if todo:
     print("Raw files without a source page:")
     print("\n".join("- " + path for path in todo))
 '
+python3 scripts/check_template_update.py --quiet 2>/dev/null
 exit 0
 ```
 
-For SessionStart, Claude Code adds what the hook prints on standard output to Claude's context. The script prints the `## Purpose and focus` block of `wiki/index.md` (nothing if the block is missing), then the raw files that lint reports as not backed by any source page. It always exits 0, so it never blocks a session.
+For SessionStart, Claude Code adds what the hook prints on standard output to Claude's context. The script prints the `## Purpose and focus` block of `wiki/index.md` (nothing if the block is missing), then the raw files that lint reports as not backed by any source page. The last line prints two lines when the template has a newer release than this notebook, and nothing otherwise; it asks the template at most once a day and stays silent offline. It always exits 0, so it never blocks a session.
 
 ## The settings
 
