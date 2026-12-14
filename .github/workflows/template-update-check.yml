@@ -1,0 +1,57 @@
+name: template-update-check
+
+# Once a week, asks the LLM Wiki Template whether it has a newer release than this notebook. If it does, the job
+# opens one issue with the changelog and the update steps. Notebooks made from the template receive this file.
+# It only downloads from the template's public repository and sends nothing about the notebook.
+# To turn it off, disable this workflow under Actions or delete this file.
+
+on:
+  schedule:
+    - cron: "23 7 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+
+jobs:
+  check:
+    # The template has nothing to update from.
+    if: github.repository != 'jonyfs/llm-wiki-template'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # Full history: a copy without .agents/template.lock is placed by the release commits in its own history.
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.x"
+      - name: Look for a newer template release
+        id: check
+        run: |
+          set +e
+          python3 scripts/check_template_update.py --no-cache --format markdown --exit-code > "$RUNNER_TEMP/update.md"
+          code=$?
+          set -e
+          if [ "$code" -eq 1 ]; then
+            echo "new=true" >> "$GITHUB_OUTPUT"
+          elif [ "$code" -ne 0 ]; then
+            exit "$code"
+          else
+            echo "This notebook is on the newest template release."
+          fi
+      - name: Open an issue, once per release
+        if: steps.check.outputs.new == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          title=$(head -n 1 "$RUNNER_TEMP/update.md")
+          tail -n +3 "$RUNNER_TEMP/update.md" > "$RUNNER_TEMP/body.md"
+          # Closed issues count too, so a release you dismissed is not announced again.
+          if gh issue list --repo "$GITHUB_REPOSITORY" --state all --limit 200 --search "in:title \"$title\"" --json title --jq '.[].title' | grep -Fxq "$title"; then
+            echo "An issue for this release already exists: $title"
+            exit 0
+          fi
+          gh issue create --repo "$GITHUB_REPOSITORY" --title "$title" --body-file "$RUNNER_TEMP/body.md" \
+            || echo "::warning::$title, but the issue could not be opened. Are issues turned on for this repository?"

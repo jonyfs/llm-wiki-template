@@ -29,6 +29,7 @@
 - [web_tools.py](https://github.com/jonyfs/llm-wiki-template/blob/main/scripts/web_tools.py): HTML-to-markdown conversion and rate-limited fetch helpers; the caller supplies the fetch function, so it makes no network call itself.
 - [fetch_to_raw.py](https://github.com/jonyfs/llm-wiki-template/blob/main/scripts/fetch_to_raw.py): Save one web page into `raw/` on request and print `canonical_url`, `fetched_at`, `http_status` and `raw_sha256` for its source page. The only Python helper that uses the network, and only for the URL it is given. Refuses private and loopback addresses, overwrites and duplicates. `--with-images` also saves the page's images under `raw/assets/`; `--proxy` sends the request through an HTTP proxy.
 - [wiki_mcp.py](https://github.com/jonyfs/llm-wiki-template/blob/main/scripts/wiki_mcp.py): Read-only Model Context Protocol server over stdio with the tools `search`, `read_page`, `list_pages`, `backlinks`, `read_index` and `recent_log`. Writes nothing.
+- [check_template_update.py](https://github.com/jonyfs/llm-wiki-template/blob/main/scripts/check_template_update.py): Report whether the template has a newer release than this notebook, with the changelog in between and the dry-run command. Changes nothing in the notebook.
 - [update-llm-wiki.ps1](https://github.com/jonyfs/llm-wiki-template/blob/main/scripts/update-llm-wiki.ps1): Windows wrapper that runs the bash updater through Git Bash.
 
 ## Playbooks (skills)

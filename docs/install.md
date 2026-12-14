@@ -120,4 +120,4 @@ To read the wiki in Obsidian, open the wiki folder as a vault. [`obsidian.md`](o
 - It deletes nothing outside the new folder. Before it removes any file in the copy, it checks that the copy really is the template.
 - The wiki starts with its own git history, so your changes are never mixed with the template's.
 - The installer runs the template's tests and checks on the code it has just downloaded. Read the scripts first if you want to see exactly what they do: `scripts/new-llm-wiki.sh` (macOS and Linux) or `scripts/new-llm-wiki.ps1` (Windows).
-- To get the template's later improvements, open the wiki folder with your assistant and run `/wiki-update`.
+- To get the template's later improvements, open the wiki folder with your assistant and run `/wiki-update`. The assistant also tells you at the start of a session when the template has a new release.

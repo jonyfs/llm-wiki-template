@@ -164,6 +164,8 @@ class StarterScriptEndToEndTest(unittest.TestCase):
         self.assertTrue((notebook / "examples/populated-wiki").is_dir(), "the notebook's tests read the example notebook")
         self.assertTrue((notebook / ".github/workflows/wiki-lint.yml").is_file(), "notebooks get the wiki-lint workflow")
         self.assertTrue((notebook / ".githooks/pre-commit").is_file(), "notebooks get the opt-in pre-commit hook")
+        self.assertTrue((notebook / ".github/workflows/template-update-check.yml").is_file(), "notebooks get the weekly release check")
+        self.assertTrue((notebook / "scripts/check_template_update.py").is_file(), "notebooks get the release check script")
         log_out = subprocess.run(["git", "log", "--oneline"], cwd=notebook, capture_output=True, text=True, env=GIT_ENV)
         self.assertEqual(log_out.returncode, 0)
         self.assertEqual(len(log_out.stdout.strip().splitlines()), 1, "a fresh history with one commit")

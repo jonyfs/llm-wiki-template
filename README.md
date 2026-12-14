@@ -355,7 +355,7 @@ Python 3.9+ on macOS, Linux and Windows. Standard library only.
 - **What can I add to it?** Files, links and pasted text, all through `wiki-ingest`: notes, markdown, PDFs, images and data files. It asks before saving a copy in `raw/`. The assistant still needs a tool that can read the format.
 - **Do I have to use the skills?** They are how the template works. `AGENTS.md` tells the assistant to load the matching skill before it ingests, answers or removes anything. Nothing enforces it, so if an answer looks like it skipped the wiki, ask it to use the wiki skill and cite its pages.
 - **Does it cost a lot of tokens?** `AGENTS.md` is about 10 KB and the scripts print one-line summaries by default.
-- **Is my data sent anywhere?** The Python helper scripts (lint, refresh, search and the others) work offline. There are two exceptions: `fetch_to_raw.py` contacts only the URL you give it when you run it, and `wiki_mcp.py` talks only to the local program that started it. The installers, the starter script and the update script do: they download the template from GitHub, and [SECURITY.md](https://github.com/jonyfs/llm-wiki-template/blob/main/SECURITY.md) lists which scripts use the network and why. What your assistant reads goes to the model it uses, and how that is handled depends on the assistant. See [Privacy](#privacy).
+- **Is my data sent anywhere?** The Python helper scripts (lint, refresh, search and the others) work offline. There are two exceptions: `fetch_to_raw.py` contacts only the URL you give it when you run it, and `wiki_mcp.py` talks only to the local program that started it. The installers, the starter script, the update script and the release check (`check_template_update.py`) do: they download the template from GitHub and send nothing about your notebook, and [SECURITY.md](https://github.com/jonyfs/llm-wiki-template/blob/main/SECURITY.md) lists which scripts use the network and why. What your assistant reads goes to the model it uses, and how that is handled depends on the assistant. See [Privacy](#privacy).
 - **Does it work offline?** The files do. The wiki is local and needs no server. Whether the assistant works offline depends on which assistant you use.
 - **Am I locked to one model?** No. The contract is plain markdown plus Python, so any agent that reads files works.
 
@@ -442,6 +442,14 @@ bash update-llm-wiki.sh                                  # dry run: shows what w
 bash update-llm-wiki.sh --apply --branch update-llm-wiki # apply it on a new branch
 bash update-llm-wiki.sh --finish                         # after you resolved every *.template-new file
 ```
+
+To learn that a new release exists, run `python3 scripts/check_template_update.py`. It compares the template commit recorded in `.agents/template.lock` with the template's release tags, prints the changelog of every release your notebook does not have, and gives the dry-run command for that release. It changes nothing in the notebook. There are three ways it reaches you without you asking:
+
+- `AGENTS.md` tells the assistant to run it with `--quiet` once per session. If a newer release exists, the assistant says so in one line and offers `/wiki-update`. It never updates unasked.
+- A notebook on GitHub has the workflow `.github/workflows/template-update-check.yml`. Once a week it opens one issue per new release, with the changelog and the update steps. Close the issue to skip that release. GitHub turns scheduled workflows off in forks until you enable them under Actions, and pauses them after 60 days without activity in the repository.
+- On GitHub you can also watch the template repository: Watch, Custom, Releases.
+
+The check keeps its answer for a day in a file inside `.git/`, so a session start does not reach the network each time. `--no-cache` asks again, and `LLM_WIKI_NO_UPDATE_CHECK=1` turns the session check off. A copy older than this script gets it with its next update.
 
 The updater is a bash script. On Windows, `scripts/update-llm-wiki.ps1` runs it through Git Bash, which comes with Git for Windows, and passes every option on: `powershell -ExecutionPolicy Bypass -File scripts\update-llm-wiki.ps1` for the dry run, with `--apply` added to apply it. You can also run it from Git Bash yourself, for example `bash scripts/update-llm-wiki.sh` from the notebook folder.
 

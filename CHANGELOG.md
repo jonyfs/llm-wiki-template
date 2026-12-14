@@ -6,6 +6,13 @@ Entries marked **Behaviour change** affect notebooks made from the template once
 
 ## [Unreleased]
 
+### Added
+
+- `scripts/check_template_update.py` tells a notebook when the template has a newer release. It compares the template commit in `.agents/template.lock` with the template's release tags, prints the changelog of every release the notebook does not have, and gives the dry-run command for that release. A clone or fork without a lock file is placed by the release commits in its own history. It changes nothing in the notebook, keeps its answer for a day in a file inside `.git/`, and has `--quiet`, `--format json` and `--format markdown` for assistants, hooks and CI.
+- `AGENTS.md` asks the assistant to run that check once per session and to offer `wiki-update` when a release is new. `LLM_WIKI_NO_UPDATE_CHECK=1` turns it off.
+- `.github/workflows/template-update-check.yml` runs the check once a week in notebooks on GitHub and opens one issue per new release, with the changelog and the update steps. It does not run in the template repository.
+- The `wiki-update` skill explains how to check for a release, how to report what it brings, and how to update to a release tag with `--ref`.
+
 ## [1.1.1] - 2026-12-13
 
 ### Added

@@ -33,7 +33,7 @@ Load the matching skill before substantive work. `wiki-router/` holds the full r
 
 ## Session orientation
 
-Before substantive work on an existing wiki: read this file, load the relevant skill, read `wiki/index.md` (including its optional `## Purpose and focus` block), run `grep "^## \[" wiki/log.md | tail -10` for recent operations, read the most relevant pages, and search `wiki/` for existing slugs before creating anything. Use `python3 scripts/wiki_search.py "<terms>"` when the wiki is large.
+Before substantive work on an existing wiki: read this file, load the relevant skill, read `wiki/index.md` (including its optional `## Purpose and focus` block), run `grep "^## \[" wiki/log.md | tail -10` for recent operations, read the most relevant pages, and search `wiki/` for existing slugs before creating anything. Use `python3 scripts/wiki_search.py "<terms>"` when the wiki is large. Once per session run `python3 scripts/check_template_update.py --quiet`; if it prints a newer template release, tell the user in one line and offer `wiki-update`. Never update unasked.
 
 ## Repository layout
 
