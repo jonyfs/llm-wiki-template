@@ -37,7 +37,9 @@ jobs:
       # One test runs the line bootstrap.sh writes for fish in fish itself.
       - name: Install fish on Linux
         if: runner.os == 'Linux'
-        run: command -v fish || { sudo apt-get update -q && sudo apt-get install -y -q fish; }
+        # A third-party apt repository on the runner can be down. The update
+        # may fail for it; the install below still fails the job if fish is missing.
+        run: command -v fish || { sudo apt-get update -q || true; sudo apt-get install -y -q fish; }
       - name: Run unit tests
         run: python3 -m unittest discover -s tests -t .
       - name: Lint the wiki
