@@ -6,6 +6,8 @@ Entries marked **Behaviour change** affect notebooks made from the template once
 
 ## [Unreleased]
 
+## [1.2.0] - 2026-12-14
+
 ### Added
 
 - `scripts/check_template_update.py` tells a notebook when the template has a newer release. It compares the template commit in `.agents/template.lock` with the template's release tags, prints the changelog of every release the notebook does not have, and gives the dry-run command for that release. A clone or fork without a lock file is placed by the release commits in its own history. It changes nothing in the notebook, keeps its answer for a day in a file inside `.git/`, and has `--quiet`, `--format json` and `--format markdown` for assistants, hooks and CI.
