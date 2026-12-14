@@ -7,6 +7,10 @@ import tempfile
 import unittest
 from pathlib import Path
 
+if os.name == "nt":
+    # These tests drive the bash scripts. On Windows the windows-installers workflow runs the real scripts instead.
+    raise unittest.SkipTest("shell-script tests run on Linux and macOS")
+
 ROOT = Path(__file__).resolve().parent.parent
 SCRIPTS = ROOT / "scripts"
 BASH_FILES = [

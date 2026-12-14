@@ -6,6 +6,22 @@ Entries marked **Behaviour change** affect notebooks made from the template once
 
 ## [Unreleased]
 
+### Added
+
+- `wiki_search.py` prints a note on stderr when a wiki of 300 pages or more has no index on disk, with the command that saves one (`python3 scripts/wiki_search.py --rebuild`). It still writes nothing by itself, and `--no-write` keeps it silent.
+- CI runs the Python tests and both lint checks on Windows, and runs the update wrapper and the `llm-wiki` command on Windows PowerShell 5.1.
+- A test fetches an https page through a local proxy end to end and checks that the certificate is verified against the site's name, not the proxy's.
+
+### Fixed
+
+- `benchmark.py` reported lint violations on Windows because the raw files it generates were written with Windows line endings and no longer matched their hashes.
+- `install_llm_wiki.py` wrote the generated skills with Windows line endings on Windows.
+- `update-llm-wiki.sh` on Windows treated every untouched file as customized, because Git for Windows checks files out with CRLF line endings and the script compared bytes. It now compares content with line endings normalized, merges from a copy without carriage returns, and reads `.agents/template.lock` when that file has CRLF endings. Before this, an update on a default Git for Windows setup kept all your files and turned each template change into a conflict.
+- `fetch_to_raw.py --with-images` refused nothing when the same page was saved a second time; the duplicate check now ignores the image embeds, so a copy with images matches one without.
+- `fetch_to_raw.py --with-images` could rewrite text of the page that looked like its internal image marker. The marker is now random on each run.
+- `fetch_to_raw.py --with-images` dropped an image whose tag had a `>` inside an attribute, and wrote image addresses from the page into the saved file and the terminal without escaping them.
+- `fetch_to_raw.py --proxy` failed on https addresses with accented host names on Python 3.9. `--proxy env` no longer refuses an http fetch because the https proxy setting is one it cannot use.
+
 ## [1.1.0] - 2026-12-13
 
 ### Added

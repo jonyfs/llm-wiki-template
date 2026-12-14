@@ -61,7 +61,7 @@ main() {
       local l; while IFS= read -r l; do printf '  %s\n' "$l"; done <<< "$left"
       return 2
     fi
-    local pref; pref=$(sed -n 's/^ref=//p' "$PENDING" | head -1)
+    local pref; pref=$(sed -n 's/^ref=//p' "$PENDING" | head -1 | tr -d '\r')
     write_lock "$pref"; rm -f "$PENDING"
     echo "Recorded template base ${pref:0:7} in $LOCK. Review the changes and commit them."
     return 0
@@ -81,7 +81,7 @@ main() {
   target="${ref:-origin/$TEMPLATE_BRANCH}"
   new=$(tg rev-parse --verify --quiet "$target^{commit}") || new=$(tg rev-parse --verify --quiet "origin/$target^{commit}") || die "unknown template ref '$target'"
   if [ -f "$LOCK" ]; then
-    local b; b=$(sed -n 's/^ref=//p' "$LOCK" | head -1)
+    local b; b=$(sed -n 's/^ref=//p' "$LOCK" | head -1 | tr -d '\r')  # the lock may have CRLF endings on Windows
     if [ -n "$b" ] && tg cat-file -e "$b^{commit}" 2>/dev/null; then base="$b"; fi
   fi
   tg show "$new:.agents/template-manifest" > "$tmp/manifest" 2>/dev/null || die "that template version has no .agents/template-manifest, so it cannot be applied safely"
@@ -94,7 +94,7 @@ main() {
   cut -f2 "$tmp/tree" > "$tmp/newtree"
   : > "$tmp/plan"
 
-  local meta path mode pol status hasbase h
+  local meta path mode pol status hasbase h mine
   while IFS=$'\t' read -r meta path; do
     mode="${meta%% *}"
     [ "$mode" = 120000 ] && continue
@@ -103,15 +103,18 @@ main() {
     tg show "$new:$path" > "$tmp/new" || die "could not read $path from the template"
     hasbase=0
     if [ ! -e "$path" ] && [ ! -L "$path" ]; then status=ADD
-    elif cmp -s "$path" "$tmp/new"; then status=SAME
+    elif same_content "$path" "$tmp/new"; then status=SAME
     elif [ "$pol" = once ]; then status=KEEP_ONCE
     else
       status=CONFLICT
       if [ -n "$base" ] && tg show "$base:$path" > "$tmp/base" 2>/dev/null; then
         hasbase=1
-        if cmp -s "$path" "$tmp/base"; then status=UPDATE
+        # Merge from a copy without carriage returns when yours has them and the template's does not.
+        mine="$path"
+        if grep -q $'\r' "$path" && ! grep -q $'\r' "$tmp/base"; then tr -d '\r' < "$path" > "$tmp/mine"; mine="$tmp/mine"; fi
+        if same_content "$path" "$tmp/base"; then status=UPDATE
         elif cmp -s "$tmp/new" "$tmp/base"; then status=KEEP_LOCAL
-        elif git merge-file -p "$path" "$tmp/base" "$tmp/new" > "$tmp/merged" 2>/dev/null; then status=MERGE
+        elif git merge-file -p "$mine" "$tmp/base" "$tmp/new" > "$tmp/merged" 2>/dev/null; then status=MERGE
         fi
       else
         h=$(git hash-object "$path")
@@ -137,7 +140,7 @@ main() {
       grep -qxF -- "$path" "$tmp/newtree" && continue
       [ "$(policy_of "$path")" = managed ] || continue
       [ -f "$path" ] || continue
-      if tg show "$base:$path" 2>/dev/null | cmp -s - "$path"; then
+      if tg show "$base:$path" > "$tmp/base" 2>/dev/null && same_content "$path" "$tmp/base"; then
         printf '%s\t%s\n' DROPPED "$path" >> "$tmp/plan"
         if [ "$apply" -eq 1 ] && [ "$prune" -eq 1 ]; then rm -f "$path"; fi
       else
@@ -229,6 +232,17 @@ history_has() { # is this exact file content one of the template's past versions
     [ "$(tg rev-parse "$c:$p" 2>/dev/null)" = "$h" ] && return 0
   done
   return 1
+}
+
+# True when your file holds the same content as a file taken from the template. Git for Windows checks text files out
+# with CRLF line endings by default while the template stores LF, so a byte comparison alone would call every
+# untouched file "customized". hash-object reads your file the way a commit would, with line endings normalized.
+same_content() { # yours template_copy
+  cmp -s "$1" "$2" && return 0
+  local mine theirs
+  mine=$(git hash-object -- "$1" 2>/dev/null) || return 1
+  theirs=$(git hash-object --no-filters -- "$2" 2>/dev/null) || return 1
+  [ "$mine" = "$theirs" ]
 }
 
 install_file() { # src dest mode: replace through a temp file so the old inode is never half-written

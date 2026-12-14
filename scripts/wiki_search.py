@@ -9,7 +9,8 @@ Uses wiki/.index.sqlite (FTS5) when fresh. Freshness is judged from each page's 
 size; `--strict` compares page contents instead. When the on-disk index is stale it is rebuilt and
 saved back (atomically) so the next query is fast; `--no-write`, an unwritable wiki/ or an
 unparseable page keeps the rebuild in memory, with a warning. Without any generated artifacts the
-index is built in memory and nothing is written, so the wiki works with none at all.
+index is built in memory and nothing is written, so the wiki works with none at all. On a wiki of
+300 pages or more that case prints a note on stderr with the command that saves an index.
 """
 from __future__ import annotations
 
@@ -59,6 +60,12 @@ def open_database(root: Path, data: IndexData, from_disk: bool) -> sqlite3.Conne
 
 STALE_WARNING = "warning: search index is stale; run wiki_index.py or pass --rebuild"
 STALE_REBUILT_NOTE = "note: search index is stale; rebuilt and saved it"
+# With no index on disk every query reads every page. From this many pages on, say how to save one.
+LARGE_WIKI_PAGES = 300
+NO_INDEX_NOTE = (
+    "note: no search index on disk, so all {count} pages were read for this query; "
+    "run `python3 scripts/wiki_search.py --rebuild` once to save an index and make later searches faster"
+)
 
 
 def load_state(
@@ -81,6 +88,8 @@ def load_state(
         return data, open_database(root, data, from_disk=True)
     if not artifacts_exist(root):
         data = build_index(root)
+        if write and len(data.records) >= LARGE_WIKI_PAGES:
+            print(NO_INDEX_NOTE.format(count=len(data.records)), file=sys.stderr)
         return data, open_database(root, data, from_disk=False)
     if write:
         build_errors: list[str] = []

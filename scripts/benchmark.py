@@ -96,7 +96,8 @@ def write_wiki(root: Path, pages: int) -> None:
     index_lines += ["## Sources", ""]
     for index in range(source_count):
         text = f"Raw text for source {index}.\n"
-        (root / "raw" / f"src-{index}.md").write_text(text, encoding="utf-8")
+        # Bytes, not text: on Windows write_text would turn "\n" into "\r\n" and the hash below would not match.
+        (root / "raw" / f"src-{index}.md").write_bytes(text.encode("utf-8"))
         digest = hashlib.sha256(text.encode("utf-8")).hexdigest()
         (root / "wiki" / "sources" / f"src-{index}.md").write_text(
             source_text(index, index % concept_count, digest), encoding="utf-8"

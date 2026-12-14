@@ -7,6 +7,10 @@ import tempfile
 import unittest
 from pathlib import Path
 
+if os.name == "nt":
+    # These tests drive the bash scripts. On Windows the windows-installers workflow runs the real scripts instead.
+    raise unittest.SkipTest("shell-script tests run on Linux and macOS")
+
 ROOT = Path(__file__).resolve().parent.parent
 SCRIPT = ROOT / "scripts" / "update-llm-wiki.sh"
 MANIFEST = ROOT / ".agents" / "template-manifest"
@@ -103,6 +107,31 @@ class UpdateScriptTest(unittest.TestCase):
         self.assertRegex(r.stdout, r"CONFLICT: 1")
         self.assertIn("Nothing was changed", r.stdout)
         self.assertIn("v2: new skill, newer scripts", r.stdout)
+
+    def crlf_checkout(self, d):
+        """Give the notebook the working tree Git for Windows makes by default: text files with CRLF endings."""
+        git(d, "config", "core.autocrlf", "true")
+        for path in git(d, "ls-files").splitlines():
+            (d / path).unlink()
+        git(d, "checkout", "--", ".")
+        self.assertIn(b"\r\n", (d / "scripts/lint.py").read_bytes())
+        self.assertEqual(git(d, "status", "--porcelain"), "")
+
+    def test_crlf_checkout_is_not_mistaken_for_customized_files(self):
+        d = self.downstream()
+        self.crlf_checkout(d)
+        dry = self.run_script(d, "--no-check")
+        self.assertEqual(dry.returncode, 0, dry.stderr)
+        self.assertNotIn("KEEP_LOCAL", dry.stdout)
+        self.assertRegex(dry.stdout, r"CONFLICT: 1\b")
+        r = self.run_script(d, "--apply", "--no-check")
+        self.assertEqual(r.returncode, 2, r.stdout + r.stderr)  # the one real conflict
+        self.assertEqual((d / "scripts/lint.py").read_text(), "print('lint v2')\n")  # untouched here: updated
+        merged = (d / "AGENTS.md").read_text()
+        self.assertIn("A2", merged)        # the template's change
+        self.assertIn("F-custom", merged)  # your change
+        self.assertNotIn("<<<<<<<", merged)
+        self.assertFalse((d / "AGENTS.md.template-new").exists())
 
     def test_apply_with_a_lock_uses_three_way_logic(self):
         d = self.downstream()
