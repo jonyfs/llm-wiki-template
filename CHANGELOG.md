@@ -6,6 +6,8 @@ Entries marked **Behaviour change** affect notebooks made from the template once
 
 ## [Unreleased]
 
+## [1.1.1] - 2026-12-13
+
 ### Added
 
 - `wiki_search.py` prints a note on stderr when a wiki of 300 pages or more has no index on disk, with the command that saves one (`python3 scripts/wiki_search.py --rebuild`). It still writes nothing by itself, and `--no-write` keeps it silent.
